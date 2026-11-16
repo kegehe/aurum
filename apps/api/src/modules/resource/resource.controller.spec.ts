@@ -210,19 +210,6 @@ function httpGet(
     const chunks: Buffer[] = [];
     let settled = false;
     let timedOut = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const finish = (partial: Pick<ThumbnailHttpResult, 'clean' | 'hung' | 'error'>) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve({
-        statusCode,
-        headers: responseHeaders,
-        body: Buffer.concat(chunks),
-        ...partial,
-      });
-    };
-
     const req = httpRequest(url, { headers }, (res) => {
       statusCode = res.statusCode ?? 0;
       responseHeaders = res.headers;
@@ -239,15 +226,26 @@ function httpGet(
         finish({ clean: false, hung: timedOut, error });
       });
     });
-    req.on('error', (error: NodeJS.ErrnoException) => {
-      finish({ clean: false, hung: timedOut || error.code === 'ETIMEOUT', error });
-    });
-    timer = setTimeout(() => {
+    const timer = setTimeout(() => {
       timedOut = true;
       const error = new Error('request hung') as NodeJS.ErrnoException;
       error.code = 'ETIMEOUT';
       req.destroy(error);
     }, timeoutMs);
+    const finish = (partial: Pick<ThumbnailHttpResult, 'clean' | 'hung' | 'error'>) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({
+        statusCode,
+        headers: responseHeaders,
+        body: Buffer.concat(chunks),
+        ...partial,
+      });
+    };
+    req.on('error', (error: NodeJS.ErrnoException) => {
+      finish({ clean: false, hung: timedOut || error.code === 'ETIMEOUT', error });
+    });
     req.end();
   });
 }
