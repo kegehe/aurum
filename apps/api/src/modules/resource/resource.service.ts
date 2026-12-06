@@ -12,6 +12,7 @@ import { SearchService } from '../search/search.service';
 import { AcquisitionMode, FileRole, ResourceType } from '../../common/constants/enums';
 import { JobType, ProcessingStatus } from '../../common/constants/enums';
 import { SearchResourceDto, ResourceSortField, SortOrder } from '../search/dto/search-resource.dto';
+import { catalogExportChunks } from './catalog-export';
 import { UpdateResourceDto } from './dto/update-resource.dto';
 import {
   assertCategoryExists,
@@ -287,6 +288,24 @@ export class ResourceService {
   }
 
   /**
+   * 按当前筛选和排序导出清单。
+   * where / orderBy 与列表相同；按批写出 CSV 或 JSON，不读取文件字节。
+   * total 是开流前的 count，和列表 total 使用同一套 where。
+   */
+  async openCatalogExport(query: SearchResourceDto, format: 'csv' | 'json') {
+    const where = this.searchService.buildWhereClause(query);
+    const orderBy = this.searchService.buildOrderBy(query.sortBy, query.sortOrder);
+    const total = await this.resourceRepo.count(where);
+    const stream = Readable.from(
+      catalogExportChunks(format, (skip, take) =>
+        this.resourceRepo.findCatalogBatch({ where, orderBy, skip, take }),
+      ),
+    );
+    const day = new Date().toISOString().slice(0, 10);
+    return { stream, filename: `资源清单-${day}.${format}`, total };
+  }
+
+  /**
    * 轻量查询：仅获取资源基础字段（不含关联数据）
    * 用于缩略图端点等只需少量字段的场景，避免加载 files/locators 等关联
    */
@@ -369,7 +388,9 @@ export class ResourceService {
       throw new NotFoundException(`Resource ${id} not found`);
     }
     const data: Prisma.ResourceUpdateInput = {};
-    if (dto.title !== undefined) data.title = dto.title;
+    // 空串与纯空白都要落库。标题列不可为 null，空串是「清除自定义标题」的信号，
+    // 前端用 title || originalFilename 回退。若把空串当成未传，旧标题会被静默保留。
+    if (dto.title !== undefined) data.title = dto.title.trim();
     if (dto.description !== undefined) data.description = dto.description;
     if (dto.source !== undefined) data.source = dto.source;
     if (dto.author !== undefined) data.author = dto.author;
@@ -1022,6 +1043,83 @@ export class ResourceService {
   }
 
   /**
+   * 批量彻底删除：对选中的回收站资源逐条执行 `permanentDelete` 的语义，
+   * 单条失败或并发状态变化不中断其余资源，逐条返回结果。
+   *
+   * 与逐条调用 `permanentDelete` 相比：
+   * - 记录一次性预读，避免 N 次查询；
+   * - 磁盘引用检查合并成一次，批量删除上百条时不会逐条扫引用表；
+   * - 同一条存储路径在同一批中只统计一次文件数（重复资源共用文件）。
+   *
+   * 删除顺序仍是「先删记录、再删文件」：只有 `deleteDeleted` 确认删掉的记录
+   * 才收集文件，单条数据库失败不会波及其它资源，也不会误删刚被恢复的资源的文件。
+   */
+  async batchPermanentDelete(ids: string[]) {
+    const requestedIds = [...new Set(ids)];
+    const resources = await this.resourceRepo.findWithFilesByIds(requestedIds);
+    const resourceById = new Map(resources.map((resource) => [resource.id, resource]));
+
+    const results: Array<{
+      id: string;
+      deleted: boolean;
+      deletedFiles: number;
+      reason?: 'not_found' | 'not_in_trash' | 'concurrently_changed' | 'error';
+    }> = [];
+    // 已删除记录的文件路径，按资源分组，等全部记录删完再统一做引用检查
+    const pathsByDeletedId = new Map<string, string[]>();
+
+    for (const id of requestedIds) {
+      const resource = resourceById.get(id);
+      if (!resource) {
+        results.push({ id, deleted: false, deletedFiles: 0, reason: 'not_found' });
+        continue;
+      }
+      if (!resource.deletedAt) {
+        results.push({ id, deleted: false, deletedFiles: 0, reason: 'not_in_trash' });
+        continue;
+      }
+      try {
+        const deletedCount = await this.resourceRepo.deleteDeleted(id);
+        if (deletedCount === 0) {
+          // 预读之后被并发恢复或删除：不收集文件，避免误删
+          results.push({ id, deleted: false, deletedFiles: 0, reason: 'concurrently_changed' });
+          continue;
+        }
+        pathsByDeletedId.set(id, resource.files.map((file) => file.storagePath));
+        results.push({ id, deleted: true, deletedFiles: 0 });
+      } catch (error) {
+        this.logger.warn(`Failed to permanently delete resource ${id}: ${describeError(error)}`);
+        results.push({ id, deleted: false, deletedFiles: 0, reason: 'error' });
+      }
+    }
+
+    this.invalidateTrashStats();
+
+    // 记录全部删完后统一清理磁盘：引用状态反映的是删除后的真实情况
+    const allPaths = [...pathsByDeletedId.values()].flat();
+    const { deletedPaths } = await this.deleteUnreferencedFilesDetailed(allPaths);
+    // 共用文件只归到请求顺序里第一个引用它的已删资源，避免文件数重复统计
+    for (const result of results) {
+      const paths = pathsByDeletedId.get(result.id);
+      if (!paths) continue;
+      for (const path of new Set(paths)) {
+        if (deletedPaths.delete(path)) result.deletedFiles += 1;
+      }
+    }
+
+    const deletedResults = results.filter((result) => result.deleted);
+    const failedResults = results.filter((result) => !result.deleted);
+    return {
+      resourceIds: requestedIds,
+      deleted: deletedResults.length,
+      deletedFiles: deletedResults.reduce((sum, result) => sum + result.deletedFiles, 0),
+      failed: failedResults.length,
+      failedResourceIds: failedResults.map((result) => result.id),
+      results,
+    };
+  }
+
+  /**
    * 回收站统计：已删除资源数、可回收文件数与可回收字节数。
    *
    * 存储 key 按内容哈希生成，同一份磁盘文件可能被多条重复资源引用，因此按
@@ -1190,15 +1288,28 @@ export class ResourceService {
     storagePaths: string[],
     onProgress?: (deletedCount: number) => void,
   ): Promise<number> {
+    const { deletedPaths } = await this.deleteUnreferencedFilesDetailed(storagePaths, onProgress);
+    return deletedPaths.size;
+  }
+
+  /**
+   * `deleteUnreferencedFiles` 的带结果版本：额外返回实际删除成功的路径集合，
+   * 供批量彻底删除按资源归属文件数（共用文件只计一次）。
+   */
+  private async deleteUnreferencedFilesDetailed(
+    storagePaths: string[],
+    onProgress?: (deletedCount: number) => void,
+  ): Promise<{ deletedPaths: Set<string> }> {
+    const deletedPaths = new Set<string>();
     const uniquePaths = [...new Set(storagePaths)];
-    if (uniquePaths.length === 0) return 0;
+    if (uniquePaths.length === 0) return { deletedPaths };
 
     let references: Map<string, Set<string>>;
     try {
       references = await this.fileRepo.findStoragePathReferences(uniquePaths);
     } catch (error) {
       this.logger.warn(`Skip storage cleanup: reference check failed: ${describeError(error)}`);
-      return 0;
+      return { deletedPaths };
     }
 
     const unreferencedPaths = uniquePaths.filter((path) => !references.has(path));
@@ -1218,6 +1329,9 @@ export class ResourceService {
           }
         }),
       );
+      results.forEach((count, index) => {
+        if (count === 1) deletedPaths.add(chunk[index]);
+      });
       deletedCount += results.reduce<number>((sum, count) => sum + count, 0);
       onProgress?.(deletedCount);
     }
@@ -1230,7 +1344,7 @@ export class ResourceService {
       );
     }
 
-    return deletedCount;
+    return { deletedPaths };
   }
 
   /** 重新处理：创建新的元数据检测任务，并标记资源正在处理 */

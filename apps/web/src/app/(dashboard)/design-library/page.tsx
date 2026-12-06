@@ -5,7 +5,6 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   ArrowRight,
-  ClipboardList,
   Image as ImageIcon,
   ImagePlus,
   Loader2,
@@ -17,6 +16,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/shared/page-header';
+import { PublishTaskNotice } from '@/components/design/publish-task-notice';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -24,13 +24,14 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 import { analyzeStyle } from '@/lib/api/style';
-import {
-  getResource,
-  getResourcePreviewUrl,
-  getResourceThumbnailUrl,
-} from '@/lib/api/resources';
+import { getResource, getResourcePreviewUrl, getResourceThumbnailUrl } from '@/lib/api/resources';
 import { RESOURCE_TYPE_LABELS } from '@/lib/constants';
 import { designMediaIssue } from '@/lib/resource';
+import {
+  clearDesignPublishTask,
+  readDesignPublishTask,
+  rememberDesignPublishTask,
+} from '@/lib/design-publish-task';
 import { ResourceType } from '@aurum/shared-types';
 import {
   composeDesignAuto,
@@ -393,6 +394,7 @@ function DesignCreatePageInner() {
     if (busy !== null || !selected || !preview) return;
     const generation = generationSeq.current;
     setBusy('publish');
+    setPublishWarning(null);
     try {
       const result = await composeDesignPublish({
         kind: selected.kind,
@@ -411,7 +413,9 @@ function DesignCreatePageInner() {
       // 走到这里 `createDocument` 已经把 v1 发布出去了：之后的轮询失败
       // （超时、断网）都不能当成"没发出去"，否则用户重试会多出一个同内容资产。
       const name = selected.name || selected.label;
+      const taskId = result.taskId;
       setPublished({ name });
+      if (taskId) rememberDesignPublishTask({ taskId, name });
       let task: DesignTask | null = null;
       try {
         task = result.taskId ? await pollTask(result.taskId) : null;
@@ -431,6 +435,7 @@ function DesignCreatePageInner() {
         toast.warning('已创建，但预览渲染失败');
         return;
       }
+      if (taskId && readDesignPublishTask()?.taskId === taskId) clearDesignPublishTask();
       toast.success('已发布');
     } catch (error) {
       if (generation !== generationSeq.current || !mounted.current) return;
@@ -446,12 +451,6 @@ function DesignCreatePageInner() {
         title="一句话生成"
         description="说一句话，AI 自己判断这是配色、组件还是动效；从资源库带素材进来时会生成使用该素材的组件。"
       >
-        <Link href="/design-library/review">
-          <Button variant="outline" className="gap-2">
-            <ClipboardList className="h-4 w-4" />
-            审核台
-          </Button>
-        </Link>
         <Link href="/design-library/advanced">
           <Button variant="ghost" className="gap-2">
             <Settings2 className="h-4 w-4" />
@@ -459,6 +458,8 @@ function DesignCreatePageInner() {
           </Button>
         </Link>
       </PageHeader>
+
+      <PublishTaskNotice onRecovered={() => setPublishWarning(null)} />
 
       <Card>
         <CardContent className="space-y-3 p-4">
@@ -603,9 +604,7 @@ function DesignCreatePageInner() {
               <Button
                 className="gap-2"
                 onClick={() => void generate()}
-                disabled={
-                  busy !== null || analyzing || materialLoading || Boolean(material?.issue)
-                }
+                disabled={busy !== null || analyzing || materialLoading || Boolean(material?.issue)}
               >
                 {busy === 'generate' ? (
                   <Loader2 className="h-4 w-4 animate-spin" />

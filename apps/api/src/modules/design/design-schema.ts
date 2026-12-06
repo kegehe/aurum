@@ -74,7 +74,8 @@ function validateTokenAliases(tokens: JsonRecord): void {
     if (resolved.has(path)) return;
     const token = definitions.get(path);
     if (!token) throw new BadRequestException(`Token alias target does not exist: ${path}`);
-    if (resolving.has(path)) throw new BadRequestException(`Token alias cycle detected at: ${path}`);
+    if (resolving.has(path))
+      throw new BadRequestException(`Token alias cycle detected at: ${path}`);
     resolving.add(path);
     if (typeof token.value === 'string' && isTokenAlias(token.value)) {
       const targetPath = token.value.slice(1, -1);
@@ -226,9 +227,7 @@ function validateAnimationDocument(content: JsonRecord): JsonRecord {
     if (!isRecord(frame)) throw new BadRequestException(`keyframes[${index}] 必须是对象`);
     const at = frame.at;
     if (typeof at !== 'string' || !isValidKeyframeOffset(at)) {
-      throw new BadRequestException(
-        `keyframes[${index}].at 必须是 from / to / 0%~100% 的百分比`,
-      );
+      throw new BadRequestException(`keyframes[${index}].at 必须是 from / to / 0%~100% 的百分比`);
     }
     if (offsets.has(at)) throw new BadRequestException(`keyframes 出现重复的 at: ${at}`);
     offsets.add(at);
@@ -264,7 +263,10 @@ function validateAnimationDocument(content: JsonRecord): JsonRecord {
   }
   if (timing.iterationCount !== undefined) {
     const count = timing.iterationCount;
-    if (count !== 'infinite' && (typeof count !== 'number' || !Number.isFinite(count) || count <= 0)) {
+    if (
+      count !== 'infinite' &&
+      (typeof count !== 'number' || !Number.isFinite(count) || count <= 0)
+    ) {
       throw new BadRequestException('timing.iterationCount 必须是正数或 infinite');
     }
   }
@@ -465,7 +467,8 @@ export function isValidColorValue(value: unknown): boolean {
 export function isValidDimensionValue(value: unknown): boolean {
   if (typeof value === 'number' && Number.isFinite(value)) return true;
   return (
-    typeof value === 'string' && /^(?:0|-?\d+(?:\.\d+)?(?:px|rem|em|%|vh|vw|pt|pc|in|cm|mm))$/.test(value)
+    typeof value === 'string' &&
+    /^(?:0|-?\d+(?:\.\d+)?(?:px|rem|em|%|vh|vw|pt|pc|in|cm|mm))$/.test(value)
   );
 }
 
@@ -477,7 +480,9 @@ export function isValidFontWeightValue(value: unknown): boolean {
   if (typeof value === 'number' && Number.isFinite(value)) return true;
   return (
     typeof value === 'string' &&
-    /^(?:thin|extra-light|light|normal|regular|medium|semi-bold|bold|extra-bold|black)$/i.test(value)
+    /^(?:thin|extra-light|light|normal|regular|medium|semi-bold|bold|extra-bold|black)$/i.test(
+      value,
+    )
   );
 }
 
@@ -489,7 +494,6 @@ export function isValidDurationValue(value: unknown): boolean {
 export function isValidFontFamilyValue(value: unknown): boolean {
   return typeof value === 'string' && /^[\w ,.'"-]+$/u.test(value);
 }
-
 
 function isRecord(value: unknown): value is JsonRecord {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -519,4 +523,3 @@ const TOKEN_ALIAS_PATTERN = /\{[a-zA-Z0-9_.-]+\}/g;
 export function extractTokenAliases(value: string): string[] {
   return [...value.matchAll(TOKEN_ALIAS_PATTERN)].map((match) => match[0].slice(1, -1));
 }
-

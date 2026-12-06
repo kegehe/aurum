@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-rocker-switch",
+  "name": "微交互 · 跷板开关",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Rocker Switch（跷板开关）：跷板一半按下、一半抬起：按下侧缩 3% 高度并加内阴影，抬起侧加一道顶部高光。透视用 CSS 的 scaleY + 内阴影即可，不需要真的 3D。",
+  "whenToUse": "需要「跷板一半按下、一半抬起：按下侧缩 3% 高度并加内阴影，抬起侧加一道顶部高光」这类反馈时；触发方式为 continuous，时长 700ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Rocker Switch",
+    "开关",
+    "跷板",
+    "内阴影"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/rocker-switch.tsx",
+      "target": "components/moments/rocker-switch.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/rocker-switch.css",
+      "target": "components/moments/rocker-switch.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "跷板开关",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "700ms",
+    "easing": "cubic-bezier(0.34,1.3,0.64,1)",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "跷板一半按下、一半抬起：按下侧缩 3% 高度并加内阴影，抬起侧加一道顶部高光。透视用 CSS 的 scaleY + 内阴影即可，不需要真的 3D。",
+    "usage": "用于跷板开关这类微反馈；700ms / cubic-bezier(0.34,1.3,0.64,1)",
+    "examples": [
+      "<RockerSwitch />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

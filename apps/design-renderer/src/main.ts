@@ -1,6 +1,11 @@
 import 'reflect-metadata';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { PreviewCompileService, PreviewSnapshotService } from '@aurum/design-preview';
+import {
+  captureHtmlBatch,
+  PreviewCompileService,
+  PreviewSnapshotService,
+  type PreviewViewport,
+} from '@aurum/design-preview';
 
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 const PORT = Number(process.env.DESIGN_RENDERER_PORT || 3002);
@@ -28,6 +33,7 @@ const server = createServer(async (req, res) => {
       return sendJson(res, 401, { message: 'renderer authentication required' });
     }
     if (req.method === 'POST' && req.url === '/internal/compile') {
+      console.log('[design-renderer] POST /internal/compile');
       const body = (await readJson(req)) as {
         manifest?: unknown;
         files?: unknown;
@@ -42,6 +48,7 @@ const server = createServer(async (req, res) => {
       return sendJson(res, 200, result);
     }
     if (req.method === 'POST' && req.url === '/internal/screenshot') {
+      console.log('[design-renderer] POST /internal/screenshot');
       const body = (await readJson(req)) as {
         html?: unknown;
         viewport?: string;
@@ -61,6 +68,22 @@ const server = createServer(async (req, res) => {
       res.end(png);
       return;
     }
+    if (req.method === 'POST' && req.url === '/internal/screenshots') {
+      console.log('[design-renderer] POST /internal/screenshots');
+      const body = (await readJson(req)) as { documents?: unknown; shots?: unknown };
+      const documents = parseScreenshotDocuments(body.documents);
+      const shots = parseScreenshotRefs(body.shots, documents);
+      if (!documents || !shots) {
+        return sendJson(res, 400, {
+          message: 'documents 与 shots 必须是 1 到 12 项，且每张截图引用有效文档和 viewport',
+        });
+      }
+      const result = await captureHtmlBatch(shots);
+      return sendJson(res, 200, {
+        browserVersion: result.browserVersion,
+        images: result.images.map((image) => image.toString('base64')),
+      });
+    }
     sendJson(res, 404, { message: 'Not found' });
   } catch (error) {
     const status =
@@ -78,15 +101,45 @@ server.on('error', (error) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(
-    `[design-renderer] listening on ${HOST}:${PORT}${KEY ? ' (auth enabled)' : ''}`,
-  );
+  console.log(`[design-renderer] listening on ${HOST}:${PORT}${KEY ? ' (auth enabled)' : ''}`);
 });
 
 function sendJson(res: ServerResponse, status: number, body: unknown) {
   res.statusCode = status;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.end(JSON.stringify(body));
+}
+
+function parseScreenshotDocuments(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 12) return null;
+  if (!value.every((item) => typeof item === 'string' && item.length > 0)) return null;
+  return value;
+}
+
+function parseScreenshotRefs(
+  value: unknown,
+  documents: string[] | null,
+): Array<{ html: string; viewport: PreviewViewport }> | null {
+  if (!documents || !Array.isArray(value) || value.length === 0 || value.length > 12) return null;
+  const shots: Array<{ html: string; viewport: PreviewViewport }> = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object') return null;
+    const ref = item as { document?: unknown; viewport?: unknown };
+    if (
+      typeof ref.document !== 'number' ||
+      !Number.isInteger(ref.document) ||
+      ref.document < 0 ||
+      ref.document >= documents.length ||
+      typeof ref.viewport !== 'string' ||
+      !ref.viewport
+    ) {
+      return null;
+    }
+    const html = documents[ref.document];
+    if (!html) return null;
+    shots.push({ html, viewport: ref.viewport as PreviewViewport });
+  }
+  return shots;
 }
 
 function readJson(req: IncomingMessage): Promise<unknown> {

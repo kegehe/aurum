@@ -808,6 +808,136 @@ describe('IngestionService sync_source', () => {
     expect(prisma.resourceLocator.update).toHaveBeenCalled();
   });
 
+  it('retries a transient fetch failure before failing the sync', async () => {
+    const service = createService();
+    const internalService = service as unknown as {
+      syncPageWithRetry: (
+        connector: unknown,
+        options: unknown,
+        jobId: string,
+        leaseToken: string,
+      ) => Promise<{ items: unknown[]; nextCursor: string | null; totalItems?: number | null }>;
+      touchJob: (jobId: string, leaseToken: string) => Promise<void>;
+      assertSyncJobActive: (jobId: string, leaseToken: string) => Promise<void>;
+    };
+    const touchJob = vi.spyOn(internalService, 'touchJob').mockResolvedValue(undefined);
+    vi.spyOn(internalService, 'assertSyncJobActive').mockResolvedValue(undefined);
+
+    // 与 undici 的真实错误形状一致：顶层 fetch failed，原因在 cause 链
+    const connectTimeout = Object.assign(new Error('Connect Timeout Error'), {
+      code: 'UND_ERR_CONNECT_TIMEOUT',
+    });
+    const fetchFailed = Object.assign(new TypeError('fetch failed'), { cause: connectTimeout });
+    const connector = {
+      type: 'civitai',
+      sync: vi
+        .fn()
+        .mockRejectedValueOnce(fetchFailed)
+        .mockResolvedValueOnce({ items: [], nextCursor: null, totalItems: 0 }),
+    };
+
+    vi.useFakeTimers();
+    try {
+      const pending = internalService.syncPageWithRetry(
+        connector,
+        { cursor: null },
+        'sync-job-1',
+        'lease-1',
+      );
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(pending).resolves.toEqual({ items: [], nextCursor: null, totalItems: 0 });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(connector.sync).toHaveBeenCalledTimes(2);
+    expect(touchJob).toHaveBeenCalledWith('sync-job-1', 'lease-1');
+  });
+
+  it('stops retrying when the job is canceled during the retry backoff', async () => {
+    const service = createService();
+    const internalService = service as unknown as {
+      syncPageWithRetry: (
+        connector: unknown,
+        options: unknown,
+        jobId: string,
+        leaseToken: string,
+      ) => Promise<unknown>;
+      touchJob: (jobId: string, leaseToken: string) => Promise<void>;
+      assertSyncJobActive: (jobId: string, leaseToken: string) => Promise<void>;
+    };
+    vi.spyOn(internalService, 'touchJob').mockResolvedValue(undefined);
+    const canceled = new Error('job canceled');
+    vi.spyOn(internalService, 'assertSyncJobActive')
+      .mockResolvedValueOnce(undefined) // 第一次重试前仍是活跃任务
+      .mockRejectedValueOnce(canceled); // 退避结束前被取消
+
+    const fetchFailed = Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error('Connect Timeout Error'), {
+        code: 'UND_ERR_CONNECT_TIMEOUT',
+      }),
+    });
+    const connector = { type: 'civitai', sync: vi.fn().mockRejectedValue(fetchFailed) };
+
+    vi.useFakeTimers();
+    try {
+      const pending = internalService.syncPageWithRetry(
+        connector,
+        { cursor: null },
+        'sync-job-canceled',
+        'lease-canceled',
+      );
+      // 立即挂上 rejection 处理，避免 fake timer 触发时被判为 unhandled rejection
+      const rejection = pending.catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(rejection).resolves.toBe(canceled);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(connector.sync).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry an HTTP/validation error during sync', async () => {
+    const service = createService();
+    const internalService = service as unknown as {
+      syncPageWithRetry: (
+        connector: unknown,
+        options: unknown,
+        jobId: string,
+        leaseToken: string,
+      ) => Promise<unknown>;
+    };
+    const error = new BadRequestException('Civitai API returned HTTP 404: not found');
+    const connector = { type: 'civitai', sync: vi.fn().mockRejectedValue(error) };
+
+    await expect(
+      internalService.syncPageWithRetry(connector, { cursor: null }, 'sync-job-2', 'lease-2'),
+    ).rejects.toBe(error);
+    expect(connector.sync).toHaveBeenCalledTimes(1);
+  });
+
+  it('records the undici cause code in the job failure message', async () => {
+    const jobRepo = { fail: vi.fn().mockResolvedValue(true) };
+    const service = createService({ jobRepo });
+    const internalService = service as unknown as {
+      failIngestionJob: (jobId: string, leaseToken: string, error: unknown) => Promise<void>;
+    };
+    const connectTimeout = Object.assign(new Error('Connect Timeout Error'), {
+      code: 'UND_ERR_CONNECT_TIMEOUT',
+    });
+    const fetchFailed = Object.assign(new TypeError('fetch failed'), { cause: connectTimeout });
+
+    await internalService.failIngestionJob('sync-job-3', 'lease-3', fetchFailed);
+
+    expect(jobRepo.fail).toHaveBeenCalledWith(
+      'sync-job-3',
+      'lease-3',
+      'import_failed',
+      expect.stringContaining('UND_ERR_CONNECT_TIMEOUT'),
+    );
+  });
+
   it('handles config with sort/period/nsfw at top level (frontend format)', async () => {
     const prisma = makeSyncPrisma();
     (prisma.resourceLocator.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({
@@ -1912,6 +2042,40 @@ describe('IngestionService sync_source', () => {
     );
   });
 
+  it('runs sync downloads serially when the source maxConcurrency is explicitly 1', async () => {
+    const prisma = makeSyncPrisma();
+    const { jobRepo, civitaiConnector } = makeLedgerSync(
+      [ledgerRemote('1001'), ledgerRemote('1002'), ledgerRemote('1003')],
+      'serial',
+    );
+
+    const service = createService({
+      prisma,
+      jobRepo,
+      sourceRepo: makeSourceRepo({
+        findById: vi.fn().mockResolvedValue({
+          id: 'source-1',
+          name: 'Test',
+          enabled: true,
+          sourceType: 'civitai',
+          maxConcurrency: 1,
+          config: JSON.stringify({ sort: 'Newest', period: 'Day', nsfw: false }),
+        }),
+      }),
+      civitaiConnector,
+    });
+    const concurrencySpy = vi.spyOn(
+      service as unknown as { mapWithConcurrency: (...args: unknown[]) => Promise<unknown> },
+      'mapWithConcurrency',
+    );
+
+    await service.runNextJob();
+    await settleAsync();
+
+    // 显式 1 不再被当作"未配置"回退到默认 4
+    expect(concurrencySpy).toHaveBeenCalledWith(expect.any(Array), 1, expect.any(Function));
+  });
+
   it('does not overwrite source config when it changed during the sync', async () => {
     const prisma = makeSyncPrisma();
     (prisma.resourceLocator.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue(null);
@@ -2075,15 +2239,17 @@ describe('IngestionService sync_source', () => {
     expect(svc.clampSyncMaxPages(200)).toBe(50);
   });
 
-  it('falls back download concurrency when source value is missing and caps it', () => {
+  it('resolves download concurrency from source config, defaulting and capping it', () => {
     const service = createService();
     const svc = service as unknown as {
       resolveDownloadConcurrency: (v: number | null | undefined) => number;
     };
     expect(svc.resolveDownloadConcurrency(undefined)).toBe(4);
+    expect(svc.resolveDownloadConcurrency(null)).toBe(4);
     expect(svc.resolveDownloadConcurrency(0)).toBe(4);
-    // 历史 DB 默认值 1 视为"未配置"→ 内置默认 4（避免存量来源并发从 4 掉到 1）
-    expect(svc.resolveDownloadConcurrency(1)).toBe(4);
+    expect(svc.resolveDownloadConcurrency(Number.NaN)).toBe(4);
+    // 显式配置 1 表示真的只跑 1 路；存量的历史默认值 1 已由迁移回填为 4
+    expect(svc.resolveDownloadConcurrency(1)).toBe(1);
     expect(svc.resolveDownloadConcurrency(3)).toBe(3);
     expect(svc.resolveDownloadConcurrency(999)).toBe(20);
   });

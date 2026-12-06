@@ -72,11 +72,7 @@ export function validateMediaDescriptor(raw: unknown): MediaDescriptor {
   if (raw.kind !== 'image' && raw.kind !== 'video') {
     throw new BadRequestException('组件 media.kind 必须是 image 或 video');
   }
-  if (
-    typeof raw.alt !== 'string' ||
-    !raw.alt.trim() ||
-    Array.from(raw.alt).length > 300
-  ) {
+  if (typeof raw.alt !== 'string' || !raw.alt.trim() || Array.from(raw.alt).length > 300) {
     throw new BadRequestException('组件 media.alt 必须是 1–300 个字符的文本');
   }
   const descriptor: MediaDescriptor = {
@@ -204,9 +200,7 @@ function readPositiveNumber(value: unknown, max: number, label: string): number 
 }
 
 function isUuid(value: string): boolean {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-    value,
-  );
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 }
 
 function escapeHtmlAttribute(value: string): string {

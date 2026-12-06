@@ -5,7 +5,6 @@ import {
   Delete,
   Get,
   Headers,
-  Inject,
   NotFoundException,
   Param,
   Post,
@@ -17,7 +16,6 @@ import {
 } from '@nestjs/common';
 import { timingSafeEqual } from 'node:crypto';
 import type { Request, Response } from 'express';
-import { CreateCandidateDto } from './dto/create-candidate.dto';
 import {
   ComposeAutoDto,
   ComposeGenerateDto,
@@ -25,18 +23,16 @@ import {
   ComposePublishDto,
   ComposeRecipeDto,
 } from './dto/compose-publish.dto';
-import { CreateDesignDocumentDto } from './dto/create-design-document.dto';
-import { GenerateAiCandidatesDto } from './dto/generate-ai-candidates.dto';
 import { DesignService } from './design.service';
 import { CreateUrlReferenceDraftDto } from './dto/create-url-reference-draft.dto';
 import { AcceptReferenceTermsDto } from './dto/accept-reference-terms.dto';
 import { DesignReferenceService } from './design-reference.service';
-import {
-  STORAGE_SERVICE,
-  type IStorageService,
-} from '../storage/interfaces/storage-service.interface';
 import { DesignInternalGuard } from './design-internal.guard';
-import { DesignAssetService, type AssetExportFormat, type AssetListQuery } from './design-asset.service';
+import {
+  DesignAssetService,
+  type AssetExportFormat,
+  type AssetListQuery,
+} from './design-asset.service';
 import { CreateDesignAssetDto } from './dto/create-design-asset.dto';
 import { CreateStudioSessionDto } from './dto/create-studio-session.dto';
 import { SaveDesignAssetVersionDto } from './dto/save-design-asset-version.dto';
@@ -69,7 +65,6 @@ export class DesignController {
     private readonly designStudioService: DesignStudioService,
     private readonly previewCompile: PreviewCompileService,
     private readonly previewSnapshot: PreviewSnapshotService,
-    @Inject(STORAGE_SERVICE) private readonly storage: IStorageService,
   ) {}
 
   @Post('assets')
@@ -85,6 +80,11 @@ export class DesignController {
   @Get('assets')
   listAssets(@Query() query: AssetListQuery) {
     return this.designAssetService.list(query);
+  }
+
+  @Get('assets/covers')
+  listAssetCovers(@Query('ids') ids?: unknown) {
+    return this.designAssetService.coverStatuses(ids);
   }
 
   @Post('assets/seed-sample')
@@ -103,10 +103,7 @@ export class DesignController {
   }
 
   @Post('assets/:idOrSlug/versions')
-  saveAssetVersion(
-    @Param('idOrSlug') idOrSlug: string,
-    @Body() dto: SaveDesignAssetVersionDto,
-  ) {
+  saveAssetVersion(@Param('idOrSlug') idOrSlug: string, @Body() dto: SaveDesignAssetVersionDto) {
     return this.designAssetService.saveVersion(idOrSlug, {
       files: dto.files as unknown as PreviewFile[],
       summary: dto.summary,
@@ -125,29 +122,16 @@ export class DesignController {
     @Param('idOrSlug') idOrSlug: string,
     @Body() dto: RebuildTokenDependentsDto,
   ) {
-    return this.designAssetService.rebuildTokenDependents(
-      idOrSlug,
-      dto.documentIds,
-    );
+    return this.designAssetService.rebuildTokenDependents(idOrSlug, dto.documentIds);
   }
 
   @Post('assets/:idOrSlug/token-ai')
-  generateAssetTokenPatch(
-    @Param('idOrSlug') idOrSlug: string,
-    @Body() dto: TokenAiDto,
-  ) {
-    return this.designAssetService.generateTokenPatch(
-      idOrSlug,
-      dto.content,
-      dto.request,
-    );
+  generateAssetTokenPatch(@Param('idOrSlug') idOrSlug: string, @Body() dto: TokenAiDto) {
+    return this.designAssetService.generateTokenPatch(idOrSlug, dto.content, dto.request);
   }
 
   @Post('assets/:idOrSlug/token-contrast')
-  checkAssetTokenContrast(
-    @Param('idOrSlug') idOrSlug: string,
-    @Body() dto: TokenContentDto,
-  ) {
+  checkAssetTokenContrast(@Param('idOrSlug') idOrSlug: string, @Body() dto: TokenContentDto) {
     return this.designAssetService.checkTokenContrast(idOrSlug, dto.content);
   }
 
@@ -168,10 +152,7 @@ export class DesignController {
   }
 
   @Get('assets/:idOrSlug/versions/:versionId')
-  getAssetVersion(
-    @Param('idOrSlug') idOrSlug: string,
-    @Param('versionId') versionId: string,
-  ) {
+  getAssetVersion(@Param('idOrSlug') idOrSlug: string, @Param('versionId') versionId: string) {
     return this.designAssetService.getVersion(idOrSlug, versionId);
   }
 
@@ -247,10 +228,7 @@ export class DesignController {
   }
 
   @Post('studio/sessions/:id/snapshots/:revision/restore')
-  restoreStudioSnapshot(
-    @Param('id') id: string,
-    @Param('revision') revision: string,
-  ) {
+  restoreStudioSnapshot(@Param('id') id: string, @Param('revision') revision: string) {
     return this.designStudioService.restoreSnapshot(id, Number(revision));
   }
 
@@ -281,12 +259,7 @@ export class DesignController {
       res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     };
     try {
-      await this.designStudioService.streamMessage(
-        id,
-        dto.content,
-        send,
-        controller.signal,
-      );
+      await this.designStudioService.streamMessage(id, dto.content, send, controller.signal);
     } catch (error) {
       send('error', {
         message: error instanceof Error ? error.message : String(error),
@@ -300,11 +273,7 @@ export class DesignController {
   }
 
   @Post('studio/sessions/:id/messages/retry/stream')
-  async retryStudioMessage(
-    @Param('id') id: string,
-    @Req() req: Request,
-    @Res() res: Response,
-  ) {
+  async retryStudioMessage(@Param('id') id: string, @Req() req: Request, @Res() res: Response) {
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
@@ -488,11 +457,6 @@ export class DesignController {
       throw new UnauthorizedException('Invalid design read key');
   }
 
-  @Post('documents')
-  createDocument(@Body() dto: CreateDesignDocumentDto) {
-    return this.designService.createDocument(dto);
-  }
-
   /** 效果配方清单。创建向导用它渲染"试试这些"芯片。 */
   @Get('recipes')
   listRecipes() {
@@ -542,27 +506,6 @@ export class DesignController {
     return this.designService.composeAndPublish(dto);
   }
 
-  @Get('documents/:id')
-  getDocument(@Param('id') id: string) {
-    return this.designService.getDocument(id);
-  }
-
-  /**
-   * 运营台内部的导出入口。
-   *
-   * 走内部守卫而不是只读 key：只读 key 是给外部 AI 消费方用的，浏览器不该持有它。
-   * 没有这条，运营台就只能复制原始 JSON，拿不到可直接粘贴的 CSS/HTML。
-   */
-  @Get('documents/:id/export')
-  exportDocument(@Param('id') id: string, @Query('format') format: ExportFormat = 'bundle') {
-    return this.designService.exportPublishedAsset(id, format);
-  }
-
-  @Post('documents/:id/drafts')
-  createDraft(@Param('id') id: string) {
-    return this.designService.createDraft(id);
-  }
-
   @Post('documents/:id/reference-draft')
   createReferenceDraft(
     @Param('id') id: string,
@@ -587,100 +530,16 @@ export class DesignController {
     return this.designService.approveReferenceDraft(id);
   }
 
-  @Post('drafts/:id/candidates')
-  createCandidate(@Param('id') id: string, @Body() dto: CreateCandidateDto) {
-    return this.designService.createCandidate(id, dto);
-  }
-
-  @Post('drafts/:id/ai-candidates')
-  queueAiCandidates(@Param('id') id: string, @Body() dto: GenerateAiCandidatesDto) {
-    return this.designService.queueAiCandidates(id, dto);
-  }
-
-  @Get('drafts/:id/candidates')
-  listCandidates(@Param('id') id: string) {
-    return this.designService.listCandidates(id);
-  }
-
-  @Get('candidates/:id/previews')
-  listCandidatePreviews(@Param('id') id: string) {
-    return this.designService.listCandidatePreviews(id);
-  }
-
-  @Get('candidates/:id/previews/:viewport')
-  async getCandidatePreview(
-    @Param('id') id: string,
-    @Param('viewport') viewport: string,
-    @Query('kind') kind: 'snapshot' | 'diff' = 'snapshot',
-    @Res() response: Response,
-  ) {
-    if (kind !== 'snapshot' && kind !== 'diff')
-      throw new BadRequestException('Preview kind must be snapshot or diff');
-    const path = await this.designService.getCandidatePreviewStoragePath(id, viewport, kind);
-    const image = await this.storage.get(path);
-    response.setHeader('Cache-Control', 'private, max-age=300');
-    response.type('png').send(image);
-  }
-
-  @Post('candidates/:id/select')
-  selectCandidate(@Param('id') id: string) {
-    return this.designService.selectCandidate(id);
-  }
-
-  @Delete('candidates/:id')
-  deleteCandidate(@Param('id') id: string) {
-    return this.designService.deleteCandidate(id);
-  }
-
-  @Post('candidates/:id/render-validate')
-  renderAndValidate(@Param('id') id: string) {
-    return this.designService.renderAndValidateCandidate(id);
-  }
-
-  @Post('change-sets')
-  createChangeSet(@Body('draftIds') draftIds: string[]) {
-    return this.designService.createChangeSet(draftIds);
-  }
-
-  @Post('change-sets/:id/publish')
-  publishChangeSet(@Param('id') id: string) {
-    return this.designService.publishChangeSet(id);
-  }
-
-  @Get('tasks')
-  listTasks(@Query('status') status?: string, @Query('draftId') draftId?: string) {
-    return this.designService.listTasks({ status, draftId });
-  }
-
   /** 单个任务。创建向导轮询生成进度用，避免拉整张任务表。 */
   @Get('tasks/:id')
   getTask(@Param('id') id: string) {
     return this.designService.getTask(id);
   }
 
-  @Get('drafts/ready')
-  listReadyDrafts() {
-    return this.designService.listReadyDrafts();
-  }
-
-  @Post('tasks/:id/cancel')
-  cancelTask(@Param('id') id: string) {
-    return this.designService.cancelTask(id);
-  }
-
+  /** 发布后的渲染失败属于可恢复失败；门禁失败会在 service 里拒绝。 */
   @Post('tasks/:id/retry')
   retryTask(@Param('id') id: string) {
     return this.designService.retryTask(id);
-  }
-
-  @Post('drafts/:id/publish')
-  publishDraft(@Param('id') id: string) {
-    return this.designService.publishDraft(id);
-  }
-
-  @Post('documents/:id/versions/:versionId/restore')
-  restoreVersion(@Param('id') id: string, @Param('versionId') versionId: string) {
-    return this.designService.restoreVersion(id, versionId);
   }
 }
 

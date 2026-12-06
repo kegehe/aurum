@@ -49,7 +49,6 @@ function stubPendingUpload() {
   return () => captured;
 }
 
-
 /** 造一个上传成功返回的资源（只用到 id，其余字段补齐类型） */
 function fakeResource(id: string): UploadResult['resource'] {
   return {
@@ -93,7 +92,9 @@ describe('上传页进度与取消', () => {
 
     await waitFor(() => expect(options()?.signal?.aborted).toBe(true));
     // 取消不算失败：可以重新开始，而不是标红
-    await waitFor(() => expect(screen.getByRole('button', { name: /开始上传/ })).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /开始上传/ })).toBeInTheDocument(),
+    );
     expect(toast.info).toHaveBeenCalledWith('已取消上传');
     expect(toast.error).not.toHaveBeenCalled();
   });
@@ -130,7 +131,9 @@ describe('上传页进度与取消', () => {
     await user.click(screen.getByRole('button', { name: /取消/ }));
 
     await waitFor(() => expect(captured?.signal?.aborted).toBe(true));
-    await waitFor(() => expect(screen.getByRole('button', { name: /开始上传/ })).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /开始上传/ })).toBeInTheDocument(),
+    );
     expect(screen.queryByText(/上传中/)).not.toBeInTheDocument();
   });
 
@@ -144,7 +147,10 @@ describe('上传页进度与取消', () => {
         })),
       })
       .mockImplementationOnce(
-        () => new Promise<BatchUploadResult>((resolve) => { resolveSecond = resolve; }),
+        () =>
+          new Promise<BatchUploadResult>((resolve) => {
+            resolveSecond = resolve;
+          }),
       );
 
     const user = userEvent.setup();

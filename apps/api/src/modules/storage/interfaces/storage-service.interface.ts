@@ -30,7 +30,7 @@ export interface IStorageService {
   /** 删除文件（幂等，文件不存在不报错） */
   delete(key: string): Promise<void>;
 
-  /** 文件是否存在 */
+  /** 文件是否存在（只有确认不存在才返回 false；权限/IO 错误应抛出） */
   exists(key: string): Promise<boolean>;
 
   /** 枚举存储中的文件 key。prefix 为空时枚举整个存储根目录 */

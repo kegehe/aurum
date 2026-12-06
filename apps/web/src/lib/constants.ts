@@ -63,7 +63,6 @@ export const NAV_ITEMS = [
       { href: '/library', label: '资产库', icon: 'Library' },
       { href: '/studio', label: '工作台', icon: 'Wand2' },
       { href: '/style-lab', label: '样式实验室', icon: 'Palette' },
-      { href: '/design-library/review', label: '审核台', icon: 'ClipboardCheck' },
     ],
   },
   {

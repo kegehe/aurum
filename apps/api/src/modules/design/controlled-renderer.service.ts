@@ -1,6 +1,6 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { createHash } from 'node:crypto';
-import type { Browser } from 'playwright-core';
+import { captureHtmlBatch, type PreviewViewport } from '@aurum/design-preview';
 import sharp from 'sharp';
 import { FileRole } from '../../common/constants/enums';
 import {
@@ -19,9 +19,10 @@ import {
   type TokenTable,
 } from './design-css';
 import { buildMediaSkeleton, getMediaDescriptor, type ResolvedMedia } from './design-media';
+import { PreviewRendererClient } from './preview/preview-renderer.client';
 import type { DesignKind, JsonRecord } from './design.types';
 
-const VIEWPORTS: Record<string, { width: number; height: number }> = {
+const VIEWPORTS: Record<PreviewViewport, { width: number; height: number }> = {
   desktop: { width: 1440, height: 960 },
   tablet: { width: 1024, height: 900 },
   mobile: { width: 390, height: 844 },
@@ -52,12 +53,6 @@ const ANIMATION_FRAME_COUNT = 6;
 const ANIMATION_MIN_DURATION_MS = 1;
 const ANIMATION_MAX_DURATION_MS = 10_000;
 
-// 只在真正渲染时加载浏览器，避免 API 进程启动时加载 playwright-core。
-async function launchChromium(): Promise<Browser> {
-  const { chromium } = await import('playwright-core');
-  return chromium.launch({ headless: true });
-}
-
 export interface RenderRequest {
   kind: DesignKind;
   /** 候选内容，钉住的依赖内容已注入 __aurumFixtureDependencies */
@@ -86,17 +81,36 @@ export interface RenderResult {
 
 @Injectable()
 export class ControlledRendererService {
-  constructor(@Inject(STORAGE_SERVICE) private readonly storage: IStorageService) {}
+  constructor(
+    @Inject(STORAGE_SERVICE) private readonly storage: IStorageService,
+    @Optional() private readonly remote?: PreviewRendererClient,
+  ) {}
 
   async render(request: RenderRequest, candidateId: string): Promise<RenderResult> {
-    const browser = await launchChromium();
+    const candidateHtml = buildFixture(request.kind, request.content, request.media);
+    const baseHtml = buildFixture(request.kind, request.baseContent, request.baseMedia);
+    const viewports = Object.keys(VIEWPORTS) as PreviewViewport[];
+    const shots = viewports.flatMap((viewport) => [
+      { html: candidateHtml, viewport },
+      { html: baseHtml, viewport },
+    ]);
+    // 配了渲染服务时，浏览器只在那个进程里启动一次；没配则仍在本进程截图。
+    const captured = this.remote?.enabled
+      ? await this.remote.screenshotBatch(shots)
+      : await captureHtmlBatch(shots);
+    const outputs: RenderOutput[] = [];
+    // 本次调用**新建**的对象。key 是内容寻址的（hash 来自 PNG 字节 + 候选/视口），
+    // 重渲染可能复用上一次成功渲染的同一 key；那个文件仍被 PreviewSnapshot 或任务
+    // result 引用，回滚时不能删。所以写之前先判断，只有原本不存在的才进回滚名单。
+    const created: string[] = [];
     try {
-      const candidateHtml = buildFixture(request.kind, request.content, request.media);
-      const baseHtml = buildFixture(request.kind, request.baseContent, request.baseMedia);
-      const outputs: RenderOutput[] = [];
-      for (const [viewport, size] of Object.entries(VIEWPORTS)) {
-        const candidatePng = await this.screenshot(browser, candidateHtml, size);
-        const basePng = await this.screenshot(browser, baseHtml, size);
+      for (let index = 0; index < viewports.length; index += 1) {
+        const viewport = viewports[index];
+        const candidatePng = captured.images[index * 2];
+        const basePng = captured.images[index * 2 + 1];
+        if (!viewport || !candidatePng || !basePng) {
+          throw new Error(`视口截图不完整：${viewport ?? index}`);
+        }
         const { diff, changedPixels } = await pixelDiff(basePng, candidatePng);
         const contentHash = sha256(candidatePng);
         const snapshotKey = this.storage.generateKey(
@@ -111,34 +125,30 @@ export class ControlledRendererService {
           `${candidateId}-${viewport}`,
           'png',
         );
-        await this.storage.put(snapshotKey, candidatePng);
-        await this.storage.put(diffKey, diff);
+        await this.putNew(snapshotKey, candidatePng, created);
+        await this.putNew(diffKey, diff, created);
         outputs.push({ viewport, snapshotKey, diffKey, artifactHash: contentHash, changedPixels });
       }
-      return {
-        browserVersion: browser.version(),
-        fontStack: FIXTURE_FONT_STACK,
-        fixtureVersion: FIXTURE_VERSION,
-        outputs,
-      };
-    } finally {
-      await browser.close();
+    } catch (error) {
+      // put 半途失败（磁盘满、远端存储报错）时，已经写进去的 PNG 还没有任何数据库
+      // 行指向它们；一致性检查虽然会报告这类孤儿，但只报告不清理，不在这里删就
+      // 只能一直占盘。尽力回滚，不要把原始错误盖掉。
+      await Promise.all(created.map((key) => this.storage.delete(key).catch(() => undefined)));
+      throw error;
     }
+    return {
+      browserVersion: captured.browserVersion,
+      fontStack: FIXTURE_FONT_STACK,
+      fixtureVersion: FIXTURE_VERSION,
+      outputs,
+    };
   }
 
-  private async screenshot(
-    browser: Browser,
-    html: string,
-    viewport: { width: number; height: number },
-  ) {
-    const page = await browser.newPage({ viewport });
-    try {
-      await page.route('**/*', (route) => route.abort());
-      await page.setContent(html, { waitUntil: 'load' });
-      return await page.screenshot({ type: 'png', fullPage: false });
-    } finally {
-      await page.close();
-    }
+  /** 写入并在“原本不存在”时登记到回滚名单（存在时不登记：可能仍被数据库引用） */
+  private async putNew(key: string, data: Buffer, created: string[]) {
+    const existed = await this.storage.exists(key);
+    await this.storage.put(key, data);
+    if (!existed) created.push(key);
   }
 }
 
@@ -148,11 +158,7 @@ export class ControlledRendererService {
  * 组件 v2 与动画渲真实元素与真实关键帧；其余（v1 组件、布局、样式包、Token）
  * 走既有的示意夹具，保持向后兼容。
  */
-function buildFixture(
-  kind: DesignKind,
-  content: JsonRecord,
-  media?: ResolvedMedia | null,
-): string {
+function buildFixture(kind: DesignKind, content: JsonRecord, media?: ResolvedMedia | null): string {
   const tokens = collectWithFixtureDependencies(content);
   if (kind === 'animation') return buildAnimationFixture(content, tokens);
   if (kind === 'component' && content.schemaVersion === 'aurum.component.v2') {
@@ -306,11 +312,7 @@ ${keyframesCss}
   );
 }
 
-function renderElement(
-  content: JsonRecord,
-  classes: string,
-  media?: ResolvedMedia | null,
-): string {
+function renderElement(content: JsonRecord, classes: string, media?: ResolvedMedia | null): string {
   if (getMediaDescriptor(content)) return buildMediaSkeleton(content, classes, media);
   const appliesTo = typeof content.appliesTo === 'string' ? content.appliesTo : 'element';
   const attribute = ` class="${escapeHtml(classes)}"`;

@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(for f in apps/api/package.json apps/web/package.json apps/worker/package.json apps/design-renderer/package.json packages/design-preview/package.json packages/shared-types/package.json; do echo \"===== $f\"; cat \"$f\"; done)"
+    ]
+  }
+}

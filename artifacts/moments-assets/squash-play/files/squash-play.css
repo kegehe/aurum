@@ -1,0 +1,147 @@
+.mo {
+  --mo-ink: #f2f2f2;
+  --mo-soft: #d6d6d6;
+  --mo-dim: #8a8a8a;
+  --mo-track: #2a2a2a;
+  --mo-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --mo-out: cubic-bezier(0.22, 1, 0.36, 1);
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  color: var(--mo-ink);
+  font:
+    500 11px/1 ui-sans-serif,
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.mo *,
+.mo *::before,
+.mo *::after {
+  box-sizing: border-box;
+}
+/* 组件内联的 <defs> 容器（goo filter、clipPath）：占零尺寸，不参与布局 */
+.mo-defs {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mo *,
+  .mo *::before,
+  .mo *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}
+
+/* 参考是一枚 84 宽的大按钮，底厚一层约 9px 的灰阶层，压下去变扁变宽 */
+.mo--squash {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  width: 84px;
+  height: 70px;
+  border-radius: 24px;
+  background: linear-gradient(180deg, #fbfbfb, #ececec);
+  box-shadow:
+    0 9px 0 #a9a9a9,
+    0 16px 24px rgba(0, 0, 0, 0.55);
+  animation: moSquash 1.2s var(--mo-spring) infinite;
+}
+.mo--squash i {
+  width: 8px;
+  height: 30px;
+  border-radius: 3px;
+  background: #151515;
+  animation: moSquashBars 1.2s steps(1, end) infinite;
+}
+.mo--squash b {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  /* 三角重心在底部 1/3 处：bbox 居中会看成偏右，向左多让 4px */
+  margin: -17px 0 0 -13px;
+  border-left: 28px solid #151515;
+  border-top: 17px solid transparent;
+  border-bottom: 17px solid transparent;
+  opacity: 0;
+  animation: moSquashTriangle 1.2s steps(1, end) infinite;
+}
+@keyframes moSquashBars {
+  0%,
+  50% {
+    opacity: 1;
+  }
+  51%,
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes moSquashTriangle {
+  0%,
+  50% {
+    opacity: 0;
+  }
+  51%,
+  100% {
+    opacity: 1;
+  }
+}
+@keyframes moSquash {
+  0% {
+    transform: scale(1.12, 0.86) translateY(4px);
+    box-shadow:
+      0 4px 0 #a9a9a9,
+      0 7px 12px rgba(0, 0, 0, 0.55);
+  }
+  22% {
+    transform: scale(0.95, 1.08) translateY(-3px);
+    box-shadow:
+      0 12px 0 #a9a9a9,
+      0 20px 28px rgba(0, 0, 0, 0.55);
+  }
+  40%,
+  60% {
+    transform: scale(1.02, 0.98) translateY(0);
+    box-shadow:
+      0 9px 0 #a9a9a9,
+      0 16px 24px rgba(0, 0, 0, 0.55);
+  }
+  100% {
+    transform: scale(1.12, 0.86) translateY(4px);
+    box-shadow:
+      0 4px 0 #a9a9a9,
+      0 7px 12px rgba(0, 0, 0, 0.55);
+  }
+}
+
+.mo-preview {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  box-sizing: border-box;
+  background: #0b0b0b;
+}
+@media (min-width: 1000px) {
+  .mo-preview > .mo {
+    transform: scale(2.8);
+  }
+}

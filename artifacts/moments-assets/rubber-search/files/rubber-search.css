@@ -1,0 +1,127 @@
+.mo {
+  --mo-ink: #f2f2f2;
+  --mo-soft: #d6d6d6;
+  --mo-dim: #8a8a8a;
+  --mo-track: #2a2a2a;
+  --mo-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --mo-out: cubic-bezier(0.22, 1, 0.36, 1);
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  color: var(--mo-ink);
+  font:
+    500 11px/1 ui-sans-serif,
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.mo *,
+.mo *::before,
+.mo *::after {
+  box-sizing: border-box;
+}
+/* 组件内联的 <defs> 容器（goo filter、clipPath）：占零尺寸，不参与布局 */
+.mo-defs {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mo *,
+  .mo *::before,
+  .mo *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}
+
+.mo--rubber {
+  display: flex;
+  align-items: center;
+  height: 40px;
+  border-radius: 999px;
+  background: #343434;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+  animation: moRubberSize 3s cubic-bezier(0.34, 1.4, 0.64, 1) infinite;
+}
+.mo--rubber svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin-left: 12px;
+  stroke: #b4b4b4;
+  stroke-width: 1.8;
+  fill: none;
+  stroke-linecap: round;
+}
+.mo--rubber span {
+  margin-left: 8px;
+  font-size: 11px;
+  color: #b4b4b4;
+  white-space: nowrap;
+  opacity: 0;
+  animation: moRubberText 3s ease-in-out infinite;
+}
+@keyframes moRubberSize {
+  0%,
+  22% {
+    width: 38px;
+  }
+  34% {
+    width: 140px;
+  }
+  40%,
+  68% {
+    width: 134px;
+  }
+  82% {
+    width: 36px;
+  }
+  92%,
+  100% {
+    width: 38px;
+  }
+}
+@keyframes moRubberText {
+  0%,
+  28% {
+    opacity: 0;
+    transform: translateX(-4px);
+  }
+  42%,
+  66% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  78%,
+  100% {
+    opacity: 0;
+  }
+}
+
+.mo-preview {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  box-sizing: border-box;
+  background: #0b0b0b;
+}
+@media (min-width: 1000px) {
+  .mo-preview > .mo {
+    transform: scale(2.8);
+  }
+}

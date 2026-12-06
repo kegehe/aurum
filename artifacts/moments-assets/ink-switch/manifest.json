@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-ink-switch",
+  "name": "微交互 · 墨水开关",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Ink Switch（墨水开关）：滑块前进时身后拖出一团模糊的墨，到达后墨收进滑块。墨用一个高斯模糊的圆做，不要用多个小圆——小圆会露边。",
+  "whenToUse": "需要「滑块前进时身后拖出一团模糊的墨，到达后墨收进滑块」这类反馈时；触发方式为 continuous，时长 800ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Ink Switch",
+    "开关",
+    "墨水",
+    "模糊"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/ink-switch.tsx",
+      "target": "components/moments/ink-switch.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/ink-switch.css",
+      "target": "components/moments/ink-switch.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "墨水开关",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "800ms",
+    "easing": "cubic-bezier(0.34,1.3,0.64,1)",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "滑块前进时身后拖出一团模糊的墨，到达后墨收进滑块。墨用一个高斯模糊的圆做，不要用多个小圆——小圆会露边。",
+    "usage": "用于墨水开关这类微反馈；800ms / cubic-bezier(0.34,1.3,0.64,1)",
+    "examples": [
+      "<InkSwitch />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

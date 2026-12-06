@@ -23,11 +23,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Separator } from '@/components/ui/separator';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
-import {
-  getPreviewSample,
-  previewSnapshotUrl,
-  type PreviewSampleDto,
-} from '@/lib/api/studio';
+import { getPreviewSample, previewSnapshotUrl, type PreviewSampleDto } from '@/lib/api/studio';
 import { AssetStudio } from './asset-studio';
 
 type Viewport = 'desktop' | 'tablet' | 'mobile';
@@ -143,7 +139,11 @@ function SampleStudio() {
           </Button>
         </Link>
         <Button variant="outline" className="gap-2" onClick={() => void load()} disabled={loading}>
-          {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+          {loading ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <RefreshCw className="h-4 w-4" />
+          )}
           重新编译
         </Button>
       </PageHeader>
@@ -166,7 +166,8 @@ function SampleStudio() {
               </div>
               <div className="flex gap-1 rounded-md border p-1">
                 {(['desktop', 'tablet', 'mobile'] as const).map((item) => {
-                  const Icon = item === 'desktop' ? Monitor : item === 'tablet' ? Tablet : Smartphone;
+                  const Icon =
+                    item === 'desktop' ? Monitor : item === 'tablet' ? Tablet : Smartphone;
                   return (
                     <Button
                       key={item}
@@ -336,7 +337,11 @@ function SampleStudio() {
                   className="w-full rounded-md border"
                 />
               ) : (
-                <div className={cn('flex h-28 items-center justify-center rounded-md border border-dashed text-xs text-muted-foreground')}>
+                <div
+                  className={cn(
+                    'flex h-28 items-center justify-center rounded-md border border-dashed text-xs text-muted-foreground',
+                  )}
+                >
                   点「生成」用 Chromium 截一张固定视口快照
                 </div>
               )}

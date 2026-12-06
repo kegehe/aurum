@@ -15,6 +15,44 @@ async function launchChromium() {
   return chromium.launch({ headless: true });
 }
 
+export interface HtmlShot {
+  html: string;
+  viewport: PreviewViewport;
+}
+
+/**
+ * 一次启动浏览器，按给定顺序截多张页面。
+ *
+ * 不额外等待选择器、也不模拟悬停：候选夹具的 HTML 没有 #root，
+ * 多等只会把每张图拖到超时。浏览器版本在关闭前读出并一起返回。
+ */
+export async function captureHtmlBatch(
+  shots: HtmlShot[],
+): Promise<{ browserVersion: string; images: Buffer[] }> {
+  if (shots.length === 0) throw new BadRequestException('至少需要一张截图');
+  for (const shot of shots) {
+    if (!shot.html) throw new BadRequestException('html 不能为空');
+    if (!VIEWPORTS[shot.viewport]) throw new BadRequestException(`未知视口：${shot.viewport}`);
+  }
+  const browser = await launchChromium();
+  try {
+    const images: Buffer[] = [];
+    for (const shot of shots) {
+      const page = await browser.newPage({ viewport: VIEWPORTS[shot.viewport] });
+      try {
+        await page.route('**/*', (route) => route.abort());
+        await page.setContent(shot.html, { waitUntil: 'load' });
+        images.push(await page.screenshot({ type: 'png', fullPage: false }));
+      } finally {
+        await page.close();
+      }
+    }
+    return { browserVersion: browser.version(), images };
+  } finally {
+    await browser.close();
+  }
+}
+
 /** Phase 0 快照：加载编译产物，按固定视口/状态截图。 */
 @Injectable()
 export class PreviewSnapshotService {

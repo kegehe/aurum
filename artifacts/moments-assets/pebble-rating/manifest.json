@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-pebble-rating",
+  "name": "微交互 · 卵石评分",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Pebble Rating（卵石评分）：五颗卵石沿一条浅弧排布（中间最高、两端下沉 3px），选中时依次弹起 6px 并提亮。弧线让「评分」读起来像一把尺，而不是一排按钮。",
+  "whenToUse": "需要「五颗卵石沿一条浅弧排布（中间最高、两端下沉 3px），选中时依次弹起 6px 并提亮」这类反馈时；触发方式为 continuous，时长 1000ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Pebble Rating",
+    "评分",
+    "弧线",
+    "弹起"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/pebble-rating.tsx",
+      "target": "components/moments/pebble-rating.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/pebble-rating.css",
+      "target": "components/moments/pebble-rating.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "卵石评分",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "1000ms",
+    "easing": "cubic-bezier(0.34,1.56,0.64,1)",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "五颗卵石沿一条浅弧排布（中间最高、两端下沉 3px），选中时依次弹起 6px 并提亮。弧线让「评分」读起来像一把尺，而不是一排按钮。",
+    "usage": "用于卵石评分这类微反馈；1000ms / cubic-bezier(0.34,1.56,0.64,1)",
+    "examples": [
+      "<PebbleRating />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

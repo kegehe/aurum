@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-tide-progress",
+  "name": "微交互 · 潮汐进度",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Tide Progress（潮汐进度）：圆形容器的液面上升，液面用两个错相的大圆角矩形做波峰，百分比跟着走。液面超过一半时文字翻成深色——不翻就看不见了。",
+  "whenToUse": "需要「圆形容器的液面上升，液面用两个错相的大圆角矩形做波峰，百分比跟着走」这类反馈时；触发方式为 continuous，时长 2400ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Tide Progress",
+    "进度",
+    "液体",
+    "百分比"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/tide-progress.tsx",
+      "target": "components/moments/tide-progress.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/tide-progress.css",
+      "target": "components/moments/tide-progress.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "潮汐进度",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "2400ms",
+    "easing": "cubic-bezier(0.45,0,0.55,1)",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "圆形容器的液面上升，液面用两个错相的大圆角矩形做波峰，百分比跟着走。液面超过一半时文字翻成深色——不翻就看不见了。",
+    "usage": "用于潮汐进度这类微反馈；2400ms / cubic-bezier(0.45,0,0.55,1)",
+    "examples": [
+      "<TideProgress />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

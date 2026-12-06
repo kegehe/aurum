@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-stretch-toggle",
+  "name": "微交互 · 拉伸开关",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Stretch Toggle（拉伸开关）：滑块移动时横向拉长到 1.4 倍、两端圆角不变，到底再弹回圆形。拉长只发生在运动中段，静止时留一点拉伸会像坏了。",
+  "whenToUse": "需要「滑块移动时横向拉长到 1.4 倍、两端圆角不变，到底再弹回圆形」这类反馈时；触发方式为 continuous，时长 700ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Stretch Toggle",
+    "开关",
+    "拉伸",
+    "果冻"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/stretch-toggle.tsx",
+      "target": "components/moments/stretch-toggle.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/stretch-toggle.css",
+      "target": "components/moments/stretch-toggle.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "拉伸开关",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "700ms",
+    "easing": "cubic-bezier(0.34,1.56,0.64,1)",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "滑块移动时横向拉长到 1.4 倍、两端圆角不变，到底再弹回圆形。拉长只发生在运动中段，静止时留一点拉伸会像坏了。",
+    "usage": "用于拉伸开关这类微反馈；700ms / cubic-bezier(0.34,1.56,0.64,1)",
+    "examples": [
+      "<StretchToggle />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

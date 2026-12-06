@@ -150,9 +150,7 @@ describe('AiSettingsService', () => {
               resolveOld = resolve;
             }),
         )
-        .mockResolvedValueOnce(
-          row({ id: '1', model: 'new-model', isActive: true, enabled: true }),
-        );
+        .mockResolvedValueOnce(row({ id: '1', model: 'new-model', isActive: true, enabled: true }));
       const service = new AiSettingsService(createRepoMock({ findActive }), createConfigMock());
 
       const oldRefresh = service.refresh();

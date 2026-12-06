@@ -1,4 +1,14 @@
-import { get, patch, del, post, BASE_URL, type PaginatedResponse } from '../api-client';
+import {
+  get,
+  patch,
+  del,
+  post,
+  BASE_URL,
+  buildQueryString,
+  ApiError,
+  type ApiErrorResponse,
+  type PaginatedResponse,
+} from '../api-client';
 import type {
   ResourceListItem,
   ResourceDetail,
@@ -25,6 +35,61 @@ export function listResourceIds(
   params?: SearchResourcesParams,
 ): Promise<{ ids: string[]; total: number }> {
   return get('/resources/ids', params as Record<string, unknown>);
+}
+
+export type CatalogExportFormat = 'csv' | 'json';
+
+function catalogFilename(header: string | null, format: CatalogExportFormat): string {
+  const encoded = header?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded);
+    } catch {
+      // 文件名解码失败时用默认名，下载本身仍然继续
+    }
+  }
+  return format === 'json' ? '资源清单.json' : '资源清单.csv';
+}
+
+/**
+ * 按当前筛选导出资源清单。服务端流式写出，这里只接收元数据文本，不读原文件。
+ * count 来自响应头；代理剥掉时为 null。
+ */
+export async function exportResourceCatalog(
+  params: SearchResourcesParams | undefined,
+  format: CatalogExportFormat,
+): Promise<{ count: number | null; filename: string }> {
+  const query = buildQueryString({ ...(params ?? {}), format });
+  const response = await fetch(`${BASE_URL}/resources/export?${query}`, { cache: 'no-store' });
+  if (!response.ok) {
+    let errorBody: ApiErrorResponse;
+    try {
+      errorBody = (await response.json()) as ApiErrorResponse;
+    } catch {
+      errorBody = {
+        statusCode: response.status,
+        message: response.statusText,
+        error: 'NetworkError',
+      };
+    }
+    throw new ApiError(errorBody);
+  }
+
+  const rawCount = response.headers.get('X-Resource-Export-Count');
+  const parsedCount = rawCount === null ? null : Number(rawCount);
+  const count = Number.isInteger(parsedCount) && (parsedCount ?? 0) >= 0 ? parsedCount : null;
+  const filename = catalogFilename(response.headers.get('Content-Disposition'), format);
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.hidden = true;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return { count, filename };
 }
 
 /** 资源详情 */
@@ -311,6 +376,28 @@ export function batchRestoreResources(resourceIds: string[]): Promise<{
   failedResourceIds: string[];
 }> {
   return post('/resources/batch/restore', { resourceIds });
+}
+
+/** 批量彻底删除的逐条结果；reason 说明未删除的原因 */
+export type BatchPermanentDeleteResult = {
+  resourceIds: string[];
+  deleted: number;
+  deletedFiles: number;
+  failed: number;
+  failedResourceIds: string[];
+  results: Array<{
+    id: string;
+    deleted: boolean;
+    deletedFiles: number;
+    reason?: 'not_found' | 'not_in_trash' | 'concurrently_changed' | 'error';
+  }>;
+};
+
+/** 批量彻底删除（仅限回收站内资源）：单条失败不影响其余，返回逐条结果 */
+export function batchPermanentDeleteResources(
+  resourceIds: string[],
+): Promise<BatchPermanentDeleteResult> {
+  return post('/resources/batch/permanent', { resourceIds });
 }
 
 /** 彻底删除（仅限回收站内资源）。deleted=false 表示记录刚被并发恢复/删除。 */

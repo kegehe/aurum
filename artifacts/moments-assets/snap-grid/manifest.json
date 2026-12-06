@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-snap-grid",
+  "name": "微交互 · 磁吸方块",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Snap Grid（磁吸方块）：35×34 的虚线格排成 3×3（间距 5），白色方块按回弹贝塞尔在格子间跳。虚线格是「这里可以放」的暗示，实线格会让人以为已经填满了；底板要另铺一层更亮的圆角。",
+  "whenToUse": "需要「35×34 的虚线格排成 3×3（间距 5），白色方块按回弹贝塞尔在格子间跳」这类反馈时；触发方式为 continuous，时长 900ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Snap Grid",
+    "拖拽",
+    "网格",
+    "吸附"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/snap-grid.tsx",
+      "target": "components/moments/snap-grid.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/snap-grid.css",
+      "target": "components/moments/snap-grid.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "磁吸方块",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "900ms",
+    "easing": "cubic-bezier(0.34,1.56,0.64,1)",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "35×34 的虚线格排成 3×3（间距 5），白色方块按回弹贝塞尔在格子间跳。虚线格是「这里可以放」的暗示，实线格会让人以为已经填满了；底板要另铺一层更亮的圆角。",
+    "usage": "用于磁吸方块这类微反馈；900ms / cubic-bezier(0.34,1.56,0.64,1)",
+    "examples": [
+      "<SnapGrid />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

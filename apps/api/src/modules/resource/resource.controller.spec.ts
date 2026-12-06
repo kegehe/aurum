@@ -6,7 +6,7 @@ import {
 } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Readable, Writable } from 'node:stream';
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 import type { Request, Response } from 'express';
 import { ResourceController } from './resource.controller';
@@ -61,6 +61,7 @@ function createController(mimeType: string, originalFilename: string, content = 
       originalFilename,
     }),
     createBatchDownload: vi.fn(),
+    openCatalogExport: vi.fn(),
   };
   return { controller: new ResourceController(service as never), service };
 }
@@ -373,5 +374,58 @@ describe('ResourceController.thumbnail', () => {
     expect(result.clean).toBe(false);
     expect(result.statusCode).toBe(200);
     expect(result.error?.code).toBe('ECONNRESET');
+  });
+});
+
+describe('ResourceController.exportCatalog', () => {
+  it('rejects an unknown format before opening a stream', async () => {
+    const { controller, service } = createController('text/plain', 'a.txt');
+
+    await expect(
+      controller.exportCatalog({} as never, 'xml', new FakeResponse() as never),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(service.openCatalogExport).not.toHaveBeenCalled();
+  });
+
+  it('sends the filtered catalog as a CSV attachment and reports the row count', async () => {
+    const { controller, service } = createController('text/plain', 'a.txt');
+    service.openCatalogExport.mockResolvedValue({
+      stream: Readable.from(['\uFEFFtitle\n']),
+      filename: '资源清单-2026-11-16.csv',
+      total: 3,
+    });
+    const res = new FakeResponse();
+    const finished = new Promise<void>((resolve, reject) => {
+      res.on('finish', () => resolve());
+      res.on('error', reject);
+    });
+
+    await controller.exportCatalog({ keyword: '春' } as never, undefined, res as never);
+    await finished;
+
+    expect(service.openCatalogExport).toHaveBeenCalledWith({ keyword: '春' }, 'csv');
+    expect(res.headers.get('content-type')).toBe('text/csv; charset=utf-8');
+    expect(res.headers.get('x-resource-export-count')).toBe('3');
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(res.headers.get('content-disposition')).toContain(
+      encodeURIComponent('资源清单-2026-11-16.csv'),
+    );
+    expect(Buffer.concat(res.body).toString('utf8')).toBe('\uFEFFtitle\n');
+  });
+});
+
+describe('ResourceController 批量彻底删除', () => {
+  it('把选中的资源 ID 原样交给 service', async () => {
+    const service = {
+      batchPermanentDelete: vi
+        .fn()
+        .mockResolvedValue({ deleted: 1, deletedFiles: 2, failed: 0 }),
+    };
+    const controller = new ResourceController(service as never);
+
+    await expect(
+      controller.batchPermanentDelete({ resourceIds: ['r1', 'r2'] }),
+    ).resolves.toEqual({ deleted: 1, deletedFiles: 2, failed: 0 });
+    expect(service.batchPermanentDelete).toHaveBeenCalledWith(['r1', 'r2']);
   });
 });

@@ -38,12 +38,12 @@
 
 v1 的四个隐含假设不成立：
 
-| 假设 | 现实 | v2 决策 |
-| --- | --- | --- |
+| 假设                             | 现实                                                               | v2 决策                                  |
+| -------------------------------- | ------------------------------------------------------------------ | ---------------------------------------- |
 | 结构化 JSON 能表达按钮/布局/动效 | 布局 schema 只有 layoutType + regions；复杂效果会被 CSS 白名单挡住 | 双轨：Token 结构化，组件/布局/动效代码化 |
-| 发布/审核是主流程 | 创作工具的主流程是改 → 看 → 存 | 保存即入库；审核台降为历史/高级功能 |
-| 聊天是主交互 | 用户真正要的是「改这个按钮」 | 画布选中 + 局部指令；聊天是辅助 |
-| 库可以最后做 | 没有资产格式和快照，库只能做成文字列表 | 先定资产包，再做库 |
+| 发布/审核是主流程                | 创作工具的主流程是改 → 看 → 存                                     | 保存即入库；审核台已下线                 |
+| 聊天是主交互                     | 用户真正要的是「改这个按钮」                                       | 画布选中 + 局部指令；聊天是辅助          |
+| 库可以最后做                     | 没有资产格式和快照，库只能做成文字列表                             | 先定资产包，再做库                       |
 
 保留 v1 的地基：
 
@@ -57,17 +57,17 @@ v1 的四个隐含假设不成立：
 
 - /style-lab 独立页面：合并为工作台的「从图片开始」。
 - /design-library 创建向导：由工作台取代。
-- /design-library/review 审核台：移到资产详情的历史/高级入口。
+- /design-library/review 审核台：已下线。
 - 以 fixture JSON 作为权威预览：组件/布局改为真实代码预览。
 
 ## 3. 资产模型
 
 ### 3.1 双轨
 
-| 类型 | 事实来源 | 适用 kind | 预览 |
-| --- | --- | --- | --- |
-| Token 资产 | 结构化 Token JSON | theme / foundation / style_pack | 色板 + 组件示例 |
-| 代码资产 | 源码文件 + manifest | component / layout / animation | 真实代码渲染 |
+| 类型       | 事实来源            | 适用 kind                       | 预览            |
+| ---------- | ------------------- | ------------------------------- | --------------- |
+| Token 资产 | 结构化 Token JSON   | theme / foundation / style_pack | 色板 + 组件示例 |
+| 代码资产   | 源码文件 + manifest | component / layout / animation  | 真实代码渲染    |
 
 style_pack 只引用具体版本的 theme/component/layout，不复制内容。
 
@@ -153,21 +153,21 @@ style_pack 只引用具体版本的 theme/component/layout，不复制内容。
 
 ### 3.4 字段约束
 
-| 字段 | 必填 | 说明 |
-| --- | --- | --- |
-| schemaVersion | 是 | 固定 aurum.asset.v1 |
-| kind | 是 | component / layout / animation / theme / foundation / style_pack |
-| subtype | 否 | 用于筛选 |
-| source | 是 | manual / ai / reference / recipe / import |
-| tokens | 否 | 引用到的 Token 路径，保存时校验存在性 |
-| assetDependencies | 否 | 钉住内部主题/组件/布局的 slug + 版本；布局与样式包必填 |
-| runtime | 否 | React / Tailwind 主版本；缺省按当前工作台版本 |
-| tokenMap | 否 | 导出时把 --aurum-* 映射到宿主主题变量 |
-| parts | 否 | 可选中、可对话的元素范围；预览会注入 data-part |
-| states | 否 | 交互组件必须覆盖 hover / focus-visible / disabled |
-| files | 代码资产必填 | 源码清单；路径不能越出资产包 |
-| preview.entry | 代码资产必填 | 预览入口文件 |
-| ai | 是 | 没有 AI 用法的资产不算完成 |
+| 字段              | 必填         | 说明                                                             |
+| ----------------- | ------------ | ---------------------------------------------------------------- |
+| schemaVersion     | 是           | 固定 aurum.asset.v1                                              |
+| kind              | 是           | component / layout / animation / theme / foundation / style_pack |
+| subtype           | 否           | 用于筛选                                                         |
+| source            | 是           | manual / ai / reference / recipe / import                        |
+| tokens            | 否           | 引用到的 Token 路径，保存时校验存在性                            |
+| assetDependencies | 否           | 钉住内部主题/组件/布局的 slug + 版本；布局与样式包必填           |
+| runtime           | 否           | React / Tailwind 主版本；缺省按当前工作台版本                    |
+| tokenMap          | 否           | 导出时把 --aurum-* 映射到宿主主题变量                            |
+| parts             | 否           | 可选中、可对话的元素范围；预览会注入 data-part                   |
+| states            | 否           | 交互组件必须覆盖 hover / focus-visible / disabled                |
+| files             | 代码资产必填 | 源码清单；路径不能越出资产包                                     |
+| preview.entry     | 代码资产必填 | 预览入口文件                                                     |
+| ai                | 是           | 没有 AI 用法的资产不算完成                                       |
 
 ### 3.5 代码约束
 
@@ -312,16 +312,16 @@ Registry 是导出物，不是版本事实来源；事实来源仍是 manifest +
 
     /style-lab                  -> /studio/new?mode=reference
     /design-library             -> /studio/new
-    /design-library/review      -> /library?status=draft
+    /design-library/review      -> 已下线
 
 ### 4.3 资产库 tab
 
-| tab | 包含 kind | 说明 |
-| --- | --- | --- |
-| 样式 | theme / foundation / style_pack | 配色、Token、整套样式 |
-| 组件 | component | 按钮、卡片、文字、输入框、导航等 |
-| 动效 | animation | 进场、悬停、持续动画 |
-| 布局 | layout | 页面、区块、应用壳 |
+| tab  | 包含 kind                       | 说明                             |
+| ---- | ------------------------------- | -------------------------------- |
+| 样式 | theme / foundation / style_pack | 配色、Token、整套样式            |
+| 组件 | component                       | 按钮、卡片、文字、输入框、导航等 |
+| 动效 | animation                       | 进场、悬停、持续动画             |
+| 布局 | layout                          | 页面、区块、应用壳               |
 
 组件内部用 subtype 筛选：button / card / text / input / badge / nav / other。
 其余维度用标签、来源、状态、收藏筛选，不再加一级 tab。
@@ -409,9 +409,10 @@ v1 的「布局设计」= 选结构 + 填 slot + 调断点和栅格，不是画�
 
 卡片：
 
-- 16:10 预览区，优先用快照；无快照时用实时预览兜底。
+- 固定高度预览区（当前 144px）：静态封面/色板先垫底，预览请求期间显示「动效加载中」；动效资产进入视口后由实时预览接管。预览加载失败时保留静态封面。
 - 样式卡不是只有色块：色板条 + 按钮/卡片两个示例组件缩略图；布局卡用整页缩略图。
-- 动效卡片 hover 自动播放一次；右上角「重播」；prefers-reduced-motion 时只显示静态封面。
+- 动效卡片进入视口自动播放；右上角「重播」；prefers-reduced-motion 时只显示静态封面且不发起预览请求。
+- 「动效」tab 同时包含 kind=animation 与 kind=component + subtype=micro-interaction 的资产。
 - 角标：kind/subtype、来源、旧格式、草稿。
 - 快捷操作：收藏、复制（下拉）、在工作台打开。
 - 懒加载 + 骨架屏；每页 24 个，滚动加载。
@@ -442,13 +443,13 @@ v1 的「布局设计」= 选结构 + 填 slot + 调断点和栅格，不是画�
 
 不同 kind 的详情页有差异：
 
-| kind | 预览 | 代码 tab | 主复制 |
-| --- | --- | --- | --- |
-| 样式/主题 | 色板 + 按钮/卡片示例 | CSS Variables / Tailwind @theme / JSON | CSS Variables |
-| 组件 | 实时组件 + 状态 | React / CSS / HTML | React |
-| 布局 | 整页 + 断点 | React / JSON | React |
-| 动效 | 时间轴 + 重播 | CSS / React | CSS |
-| 样式包 | 整页 fixture | JSON / manifest / theme.css | zip 或 Registry |
+| kind      | 预览                 | 代码 tab                               | 主复制          |
+| --------- | -------------------- | -------------------------------------- | --------------- |
+| 样式/主题 | 色板 + 按钮/卡片示例 | CSS Variables / Tailwind @theme / JSON | CSS Variables   |
+| 组件      | 实时组件 + 状态      | React / CSS / HTML                     | React           |
+| 布局      | 整页 + 断点          | React / JSON                           | React           |
+| 动效      | 时间轴 + 重播        | CSS / React                            | CSS             |
+| 样式包    | 整页 fixture         | JSON / manifest / theme.css            | zip 或 Registry |
 
 「复制给 AI」生成：
 
@@ -782,24 +783,24 @@ DesignDraft 增加：
 
 ### 8.1 资产库
 
-| 方法 | 路径 | 用途 |
-| --- | --- | --- |
-| GET | /design/assets | 列表/搜索；参数 kind subtype tag q status favorite sort cursor |
-| GET | /design/assets/:idOrSlug | 详情 + manifest + 文件清单 + 依赖 |
-| GET | /design/assets/:id/versions | 版本历史 |
-| GET | /design/assets/:id/versions/:versionId | 单版本 manifest + 文件清单 |
-| GET | /design/assets/:id/versions/:versionId/preview?viewport=desktop | 单版本快照（版本对比用） |
-| GET | /design/assets/:id/versions/:versionId/diff?againstVersionId=... | 结构化文件 diff（版本对比用） |
-| GET | /design/assets/:id/preview?viewport=desktop&state=default | 快照图 |
-| GET | /design/assets/:id/export?format=react | 导出 |
-| POST | /design/assets/:id/fork | 基于此新建 |
-| POST | /design/assets/:id/favorite | 收藏 |
-| PATCH | /design/assets/:id | 名称/描述/标签/状态 |
-| DELETE | /design/assets/:id | 归档（软删除） |
-| POST | /design/assets/:id/restore | 从归档恢复 |
-| POST | /design/assets/:id/versions/:versionId/restore | 恢复历史版本为新版本 |
-| POST | /design/assets/:id/release | 锁定对外版本：{versionId}，设置 externalVersionId + visibility=external |
-| DELETE | /design/assets/:id/release | 取消对外锁定，清空 externalVersionId |
+| 方法   | 路径                                                             | 用途                                                                    |
+| ------ | ---------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| GET    | /design/assets                                                   | 列表/搜索；参数 kind subtype tag q status favorite sort cursor          |
+| GET    | /design/assets/:idOrSlug                                         | 详情 + manifest + 文件清单 + 依赖                                       |
+| GET    | /design/assets/:id/versions                                      | 版本历史                                                                |
+| GET    | /design/assets/:id/versions/:versionId                           | 单版本 manifest + 文件清单                                              |
+| GET    | /design/assets/:id/versions/:versionId/preview?viewport=desktop  | 单版本快照（版本对比用）                                                |
+| GET    | /design/assets/:id/versions/:versionId/diff?againstVersionId=... | 结构化文件 diff（版本对比用）                                           |
+| GET    | /design/assets/:id/preview?viewport=desktop&state=default        | 快照图                                                                  |
+| GET    | /design/assets/:id/export?format=react                           | 导出                                                                    |
+| POST   | /design/assets/:id/fork                                          | 基于此新建                                                              |
+| POST   | /design/assets/:id/favorite                                      | 收藏                                                                    |
+| PATCH  | /design/assets/:id                                               | 名称/描述/标签/状态                                                     |
+| DELETE | /design/assets/:id                                               | 归档（软删除）                                                          |
+| POST   | /design/assets/:id/restore                                       | 从归档恢复                                                              |
+| POST   | /design/assets/:id/versions/:versionId/restore                   | 恢复历史版本为新版本                                                    |
+| POST   | /design/assets/:id/release                                       | 锁定对外版本：{versionId}，设置 externalVersionId + visibility=external |
+| DELETE | /design/assets/:id/release                                       | 取消对外锁定，清空 externalVersionId                                    |
 
 export format：
 
@@ -820,43 +821,43 @@ export format：
 
 ### 8.2 工作台
 
-| 方法 | 路径 | 用途 |
-| --- | --- | --- |
-| POST | /design/studio/sessions | 新建会话；入参 assetId? referenceAnalysisId? kind |
-| GET | /design/studio/sessions/:id | 会话 + 消息 + 当前草稿 |
-| POST | /design/studio/sessions/:id/messages | 发送消息，创建 ai_chat 任务；返回 messageId + taskId |
-| GET | /design/studio/sessions/:id/messages/:messageId/stream | 订阅该消息的 SSE（delta / patch / validation / done） |
-| POST | /design/studio/sessions/:id/apply | 应用 patch |
-| POST | /design/studio/sessions/:id/reject | 拒绝 patch |
-| POST | /design/studio/sessions/:id/undo | 撤销到上一草稿版本 |
-| PUT | /design/studio/sessions/:id/files/*path | 手动编辑文件；路径做编码与穿越校验 |
-| POST | /design/studio/sessions/:id/preview | 重新编译预览 |
-| POST | /design/studio/sessions/:id/save | 保存到库；入参名称/slug/标签/publish |
-| GET | /design/studio/sessions/:id/files | 文件树 + 内容 |
+| 方法 | 路径                                                   | 用途                                                  |
+| ---- | ------------------------------------------------------ | ----------------------------------------------------- |
+| POST | /design/studio/sessions                                | 新建会话；入参 assetId? referenceAnalysisId? kind     |
+| GET  | /design/studio/sessions/:id                            | 会话 + 消息 + 当前草稿                                |
+| POST | /design/studio/sessions/:id/messages                   | 发送消息，创建 ai_chat 任务；返回 messageId + taskId  |
+| GET  | /design/studio/sessions/:id/messages/:messageId/stream | 订阅该消息的 SSE（delta / patch / validation / done） |
+| POST | /design/studio/sessions/:id/apply                      | 应用 patch                                            |
+| POST | /design/studio/sessions/:id/reject                     | 拒绝 patch                                            |
+| POST | /design/studio/sessions/:id/undo                       | 撤销到上一草稿版本                                    |
+| PUT  | /design/studio/sessions/:id/files/*path                | 手动编辑文件；路径做编码与穿越校验                    |
+| POST | /design/studio/sessions/:id/preview                    | 重新编译预览                                          |
+| POST | /design/studio/sessions/:id/save                       | 保存到库；入参名称/slug/标签/publish                  |
+| GET  | /design/studio/sessions/:id/files                      | 文件树 + 内容                                         |
 
 ### 8.3 参考分析
 
-| 方法 | 路径 | 用途 |
-| --- | --- | --- |
-| POST | /design/references/analyze | 上传图片或传 resourceId；返回 analysisId + regions |
-| GET | /design/references/:id | 分析结果 |
-| GET | /design/references/:id/image | 原图/缩略图 |
-| POST | /design/references/:id/regions/:regionId/adopt | 采纳为草稿，返回 sessionId |
-| POST | /design/references/:id/regions/:regionId/analyze | 单区域二次分析（可选） |
+| 方法 | 路径                                             | 用途                                               |
+| ---- | ------------------------------------------------ | -------------------------------------------------- |
+| POST | /design/references/analyze                       | 上传图片或传 resourceId；返回 analysisId + regions |
+| GET  | /design/references/:id                           | 分析结果                                           |
+| GET  | /design/references/:id/image                     | 原图/缩略图                                        |
+| POST | /design/references/:id/regions/:regionId/adopt   | 采纳为草稿，返回 sessionId                         |
+| POST | /design/references/:id/regions/:regionId/analyze | 单区域二次分析（可选）                             |
 
 ### 8.4 AI 接入
 
 这一组接口全部走 DESIGN_READ_API_KEY；不提供写操作。
 只返回 status='published'、visibility='external' 且 externalVersionId 非空的版本；没有锁定对外版本的资产直接 404，不回退到 currentPublishedVersionId。
 
-| 方法 | 路径 | 用途 |
-| --- | --- | --- |
-| GET | /design/ai/catalog | 已发布资产摘要 |
-| GET | /design/ai/assets/:slug | 单资产详情 + ai.md |
-| GET | /design/ai/llms.txt | 全库索引 |
-| GET | /design/ai/tools | 工具清单 |
-| POST | /design/mcp | MCP JSON-RPC |
-| GET | /design/published/:slug/export?format=registry | Registry 安装 |
+| 方法 | 路径                                           | 用途               |
+| ---- | ---------------------------------------------- | ------------------ |
+| GET  | /design/ai/catalog                             | 已发布资产摘要     |
+| GET  | /design/ai/assets/:slug                        | 单资产详情 + ai.md |
+| GET  | /design/ai/llms.txt                            | 全库索引           |
+| GET  | /design/ai/tools                               | 工具清单           |
+| POST | /design/mcp                                    | MCP JSON-RPC       |
+| GET  | /design/published/:slug/export?format=registry | Registry 安装      |
 
 ### 8.5 错误与限制
 
@@ -939,7 +940,7 @@ Go/No-Go：如果预览编译 P95 超过 2s、快照超过 15s，或 iframe 无�
 ### 9.3 一致性
 
 - 实时预览和快照使用同一个 preview.entry。
-- 不允许审核台再用 fixture JSON 代替真实组件。
+- 不允许任何预览再用 fixture JSON 代替真实组件。
 - 旧资产 format='legacy' 继续用旧渲染，但显示「旧格式」标识。
 
 ### 9.4 性能
@@ -956,35 +957,35 @@ Go/No-Go：如果预览编译 P95 超过 2s、快照超过 15s，或 iframe 无�
 1. 校验图片大小/类型；存原图 + hash。
 2. 视觉模型返回结构化 JSON：
 
-    {
-      "canvas": { "width": 1440, "height": 900 },
-      "global": {
-        "palette": [{ "hex": "#0B1220", "role": "background" }],
-        "typography": { "familyTrait": "几何无衬线", "density": "comfortable" },
-        "spacing": { "unit": 8 },
-        "mood": ["冷静", "专业"]
-      },
-      "regions": [
-        {
-          "id": "r1",
-          "role": "button",
-          "bbox": { "x": 120, "y": 640, "w": 180, "h": 48 },
-          "confidence": 0.86,
-          "text": "开始使用",
-          "styles": {
-            "background": "#3B82F6",
-            "color": "#FFFFFF",
-            "radius": "10px",
-            "fontSize": "14px",
-            "fontWeight": 600,
-            "padding": "12px 24px",
-            "shadow": "0 8px 24px rgba(59,130,246,.35)"
-          },
-          "states": { "hover": { "transform": "translateY(-1px)" } },
-          "codeHint": "primary CTA with soft glow"
-        }
-      ]
-    }
+   {
+   "canvas": { "width": 1440, "height": 900 },
+   "global": {
+   "palette": [{ "hex": "#0B1220", "role": "background" }],
+   "typography": { "familyTrait": "几何无衬线", "density": "comfortable" },
+   "spacing": { "unit": 8 },
+   "mood": ["冷静", "专业"]
+   },
+   "regions": [
+   {
+   "id": "r1",
+   "role": "button",
+   "bbox": { "x": 120, "y": 640, "w": 180, "h": 48 },
+   "confidence": 0.86,
+   "text": "开始使用",
+   "styles": {
+   "background": "#3B82F6",
+   "color": "#FFFFFF",
+   "radius": "10px",
+   "fontSize": "14px",
+   "fontWeight": 600,
+   "padding": "12px 24px",
+   "shadow": "0 8px 24px rgba(59,130,246,.35)"
+   },
+   "states": { "hover": { "transform": "translateY(-1px)" } },
+   "codeHint": "primary CTA with soft glow"
+   }
+   ]
+   }
 
 3. 校验坐标/颜色/尺寸；与本地色板提取合并。
 4. 按需裁剪区域做二次分析（更精确的字体、圆角、阴影）。
@@ -1101,15 +1102,15 @@ Patch 格式：
 
 ### 12.1 复制格式
 
-| 格式 | 内容 | 主要场景 |
-| --- | --- | --- |
-| React | TSX + 依赖 + 用法 | 贴回 Next 项目 |
-| CSS | 作用域 CSS + Token 变量 | 任意项目 |
-| Tailwind | 类名 + CSS 变量 + @theme 片段 | Tailwind 4 项目 |
-| HTML | 自包含 HTML + CSS | 快速预览/邮件 |
-| JSON | manifest + files | 程序消费 |
-| Registry | shadcn registry item | 一条命令安装 |
-| AI | ai.md + manifest + 示例 | 给 Cursor/Claude 用 |
+| 格式     | 内容                          | 主要场景            |
+| -------- | ----------------------------- | ------------------- |
+| React    | TSX + 依赖 + 用法             | 贴回 Next 项目      |
+| CSS      | 作用域 CSS + Token 变量       | 任意项目            |
+| Tailwind | 类名 + CSS 变量 + @theme 片段 | Tailwind 4 项目     |
+| HTML     | 自包含 HTML + CSS             | 快速预览/邮件       |
+| JSON     | manifest + files              | 程序消费            |
+| Registry | shadcn registry item          | 一条命令安装        |
+| AI       | ai.md + manifest + 示例       | 给 Cursor/Claude 用 |
 
 ### 12.2 复制交互
 
@@ -1133,12 +1134,12 @@ Patch 格式：
 
 工具契约：
 
-| 工具 | 输入 | 输出 |
-| --- | --- | --- |
-| search_assets | query kind? tags? limit? | slug / name / kind / summary / tags / version |
-| get_asset | slug version? | manifest + ai.md + 依赖 |
-| get_asset_code | slug format version? | files + dependencies + cssVars |
-| list_style_tokens | themeSlug? | 语义 Token 列表 + CSS 变量名 |
+| 工具              | 输入                     | 输出                                          |
+| ----------------- | ------------------------ | --------------------------------------------- |
+| search_assets     | query kind? tags? limit? | slug / name / kind / summary / tags / version |
+| get_asset         | slug version?            | manifest + ai.md + 依赖                       |
+| get_asset_code    | slug format version?     | files + dependencies + cssVars                |
+| list_style_tokens | themeSlug?               | 语义 Token 列表 + CSS 变量名                  |
 
 约束：
 
@@ -1181,10 +1182,9 @@ Patch 格式：
 
 - /style-lab → /studio/new?mode=reference，保留一个版本的跳转。
 - /design-library → /studio/new。
-- /design-library/review → /library?status=draft。
-- 审核台代码移到资产详情的历史页；候选/版本 API 保留。
+- 审核台（原 `/design-library/review`）已下线；候选/版本管线只保留一键发布内部使用。
 - 删除未使用的向导组件前先确认无引用。
-- design-examples.spec.ts 依赖 design-library/page.tsx 的示例抽取；页面下线时同步改测试，不要留下假绿。
+- 原 design-examples.spec.ts 依赖审核台页面的示例抽取，已随审核台一起删除。
 - 旧快照是 fixture 渲染，不能作为新库封面；迁移时重跑，失败则显示「旧格式」。
 
 ### 14.3 兼容
@@ -1202,7 +1202,7 @@ Patch 格式：
 
 - 本文档 + manifest schema + patch schema。
 - 预览编译 spike：一个按钮 TSX → esbuild browser bundle → iframe → Playwright 快照。
-- 安全验证：导入白名单、禁用模式、CSP、iframe 逃逸、CPU  watchdog。
+- 安全验证：导入白名单、禁用模式、CSP、iframe 逃逸、CPU watchdog。
 - 数据迁移草案。
 
 验收：
@@ -1243,7 +1243,7 @@ Patch 格式：
 验收：
 
 - 24 个种子资产可浏览；滚动加载。
-- 卡片有快照；动效 hover 播放。
+- 卡片有快照；动效卡片进入视口播放。
 - 复制 React/CSS/Registry 成功。
 - 移动端可用。
 
@@ -1345,15 +1345,15 @@ Phase 5C：主题 / 样式包
 
 ## 17. 风险与取舍
 
-| 风险 | 影响 | 缓解 |
-| --- | --- | --- |
-| 浏览器 bundle + Tailwind 编译复杂 | 预览慢/失败 | Phase 0 spike；限制导入；按哈希缓存编译产物 |
-| 视觉模型 bbox 不准 | 区域选不中 | 手动画框兜底；置信度；二次分析 |
-| AI 生成代码质量不稳 | 复制出去不可用 | 配方起步、编译校验、自动修复、diff 审核 |
-| 代码资产安全 | 预览执行恶意代码 | 浏览器 iframe 沙箱（不在 Node 执行）、CSP、导入白名单、禁用模式、watchdog、内部限定 |
-| 范围膨胀 | 做不完 | 只做按钮垂直切片；布局不做自由拖拽 |
-| 迁移成本 | 旧资产不可用 | legacy 格式 + 转换工具 + 双读一段时间 |
-| 快照存储增长 | 磁盘/成本 | WebP、thumb/full、版本保留策略、清理任务 |
+| 风险                              | 影响             | 缓解                                                                                |
+| --------------------------------- | ---------------- | ----------------------------------------------------------------------------------- |
+| 浏览器 bundle + Tailwind 编译复杂 | 预览慢/失败      | Phase 0 spike；限制导入；按哈希缓存编译产物                                         |
+| 视觉模型 bbox 不准                | 区域选不中       | 手动画框兜底；置信度；二次分析                                                      |
+| AI 生成代码质量不稳               | 复制出去不可用   | 配方起步、编译校验、自动修复、diff 审核                                             |
+| 代码资产安全                      | 预览执行恶意代码 | 浏览器 iframe 沙箱（不在 Node 执行）、CSP、导入白名单、禁用模式、watchdog、内部限定 |
+| 范围膨胀                          | 做不完           | 只做按钮垂直切片；布局不做自由拖拽                                                  |
+| 迁移成本                          | 旧资产不可用     | legacy 格式 + 转换工具 + 双读一段时间                                               |
+| 快照存储增长                      | 磁盘/成本        | WebP、thumb/full、版本保留策略、清理任务                                            |
 
 ## 18. 已知限制（v1 接受）
 

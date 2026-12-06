@@ -47,6 +47,20 @@ describe('filtersFromSearchParams', () => {
     expect(filtersFromSearchParams(new URLSearchParams('favorite=false')).favoriteOnly).toBe(false);
   });
 
+  it('duplicate=true 进入只看重复，并推断为全库范围（跨文件夹）', () => {
+    const filters = filtersFromSearchParams(new URLSearchParams('duplicate=true'));
+    expect(filters.duplicateOnly).toBe(true);
+    expect(filters.categoryScope).toBe('all');
+
+    // 显式指定文件夹时仍以文件夹为准
+    expect(
+      filtersFromSearchParams(new URLSearchParams('duplicate=true&categoryId=c1')).categoryScope,
+    ).toBe('root');
+    expect(filtersFromSearchParams(new URLSearchParams('duplicate=false')).duplicateOnly).toBe(
+      false,
+    );
+  });
+
   it('忽略非法/原型链上的类型名', () => {
     expect(filtersFromSearchParams(new URLSearchParams('resourceType=video')).resourceType).toBe(
       'video',
@@ -111,6 +125,11 @@ describe('buildFilterParams', () => {
     expect(buildFilterParams(emptyFilters).isFavorite).toBeUndefined();
   });
 
+  it('只看重复转成 duplicateOnly=true，未开启时不带该参数', () => {
+    expect(buildFilterParams({ ...emptyFilters, duplicateOnly: true }).duplicateOnly).toBe(true);
+    expect(buildFilterParams(emptyFilters).duplicateOnly).toBeUndefined();
+  });
+
   it('根目录视图用 uncategorized，全库视图不加分类条件', () => {
     expect(buildFilterParams(emptyFilters).uncategorized).toBe(true);
     expect(
@@ -167,12 +186,32 @@ describe('writeFilterParams', () => {
     expect(filtersFromSearchParams(params)).toEqual(filters);
   });
 
+  it('只看重复写入 duplicate=true 并能原样读回', () => {
+    const filters = { ...emptyFilters, duplicateOnly: true, categoryScope: 'all' as const };
+    const params = new URLSearchParams();
+    writeFilterParams(params, filters);
+    expect(params.get('duplicate')).toBe('true');
+    expect(filtersFromSearchParams(params)).toEqual(filters);
+  });
+
+  it('重复 + 显式根目录时写入 scope=root，刷新后仍是根目录范围', () => {
+    const filters = { ...emptyFilters, duplicateOnly: true, categoryScope: 'root' as const };
+    const params = new URLSearchParams();
+    writeFilterParams(params, filters);
+    expect(params.get('duplicate')).toBe('true');
+    expect(params.get('scope')).toBe('root');
+    expect(filtersFromSearchParams(params)).toEqual(filters);
+  });
+
   it('签名随任一条件变化', () => {
     expect(filterSignature(emptyFilters)).not.toBe(
       filterSignature({ ...emptyFilters, maxSizeMb: '1' }),
     );
     expect(filterSignature(emptyFilters)).not.toBe(
       filterSignature({ ...emptyFilters, favoriteOnly: true }),
+    );
+    expect(filterSignature(emptyFilters)).not.toBe(
+      filterSignature({ ...emptyFilters, duplicateOnly: true }),
     );
   });
 });

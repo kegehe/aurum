@@ -15,6 +15,10 @@ import {
   ResourceType,
   SourceType,
 } from '../../common/constants/enums';
+import {
+  DEFAULT_SOURCE_MAX_CONCURRENCY,
+  SOURCE_MAX_CONCURRENCY_CAP,
+} from '../../common/constants/download';
 import { SafeUrlService } from '../../common/security/safe-url.service';
 import { isUrlWithinSourceBase } from '../../common/security/source-url-policy';
 import { IStorageService, STORAGE_SERVICE } from '../storage/interfaces/storage-service.interface';
@@ -30,7 +34,7 @@ import { CivitaiConnector } from './connectors/civitai.connector';
 import { GitHubConnector } from './connectors/github.connector';
 import { FeedConnector } from './connectors/feed.connector';
 import { DirectDownloadConnector } from './connectors/direct-download.connector';
-import { ResourceConnector } from './connectors/resource-connector.interface';
+import { ResourceConnector, SyncOptions, SyncPage } from './connectors/resource-connector.interface';
 import { CreateLinkImportDto } from './dto/create-link-import.dto';
 import { QueryIngestionJobsDto } from './dto/query-ingestion-jobs.dto';
 import { IngestionJobRepository } from './repositories/ingestion-job.repository';
@@ -88,10 +92,6 @@ class MirrorSkipException extends BadRequestException {
   }
 }
 
-/** 来源同步时并发下载的文件数 */
-const SYNC_DOWNLOAD_CONCURRENCY = 4;
-/** 同步下载并发的上限（防止来源 maxConcurrency 误配导致打爆远程服务） */
-const SYNC_DOWNLOAD_CONCURRENCY_CAP = 20;
 /** 单次来源同步最多连续抓取的页数（上限，防止误配导致大量下载） */
 const SYNC_MAX_PAGES_CAP = 50;
 /** 单个远端文件的整体下载超时（DirectDownloadConnector 内部另有读写超时） */
@@ -109,6 +109,28 @@ const JOB_HEARTBEAT_INTERVAL_MS = 5_000;
 const MANUAL_DOWNLOAD_PRIORITY_GRACE_MS = 10_000;
 /** 同步内瞬时网络错误的重试间隔（不含首次尝试） */
 const INLINE_DOWNLOAD_RETRY_DELAYS_MS = [1_000, 3_000];
+/** 同步翻页抓取的重试间隔（抓取只读，可安全重试；仅在连接级错误时触发） */
+const SYNC_FETCH_RETRY_DELAYS_MS = [1_000, 3_000];
+/**
+ * 值得重试的连接级错误码（undici/Node）。
+ * 不含证书错误、主动取消（AbortSignal.timeout）与 HTTP 4xx：
+ * 这些重试也不会变好，反而把明确失败拖成长时间占用。
+ */
+const RETRYABLE_FETCH_ERROR_CODES = new Set([
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_SOCKET',
+  // 代理返回非 200（如 502 网关错误）时 undici 抛出的隧道中断。
+  // 用户主动取消是顶层 TimeoutError/AbortError，不会进入这个 TypeError 分支。
+  'UND_ERR_ABORTED',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'EPIPE',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+]);
 /** 下载失败自动补漏的尝试上限（达到后不再自动重试，需手动触发） */
 const DOWNLOAD_RETRY_MAX_ATTEMPTS = 5;
 /** 补漏重试的指数退避基数与上限 */
@@ -428,7 +450,7 @@ export class IngestionService {
 
   /** 标记摄入任务失败（共享失败处理：错误码分类 + lease 校验 + 日志） */
   private async failIngestionJob(jobId: string, leaseToken: string, error: unknown): Promise<void> {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = this.describeError(error);
     const errorCode =
       error instanceof BadRequestException ? 'invalid_remote_resource' : 'import_failed';
     const failed = await this.jobRepo.fail(jobId, leaseToken, errorCode, message);
@@ -1595,11 +1617,12 @@ export class IngestionService {
       for (let page = 0; page < maxPages && hasMore; page++) {
         await this.assertSyncJobActive(job.id, leaseToken);
         await this.touchJob(job.id, leaseToken);
-        const pageData = await connector.sync({
-          cursor,
-          limit,
-          filters,
-        });
+        const pageData = await this.syncPageWithRetry(
+          connector,
+          { cursor, limit, filters },
+          job.id,
+          leaseToken,
+        );
         totalItems = pageData.totalItems ?? totalItems;
         await saveProgress(true);
 
@@ -1702,7 +1725,7 @@ export class IngestionService {
           .catch(() => undefined);
         return;
       }
-      const message = error instanceof Error ? error.message : String(error);
+      const message = this.describeError(error);
       // 同步整体失败时，把失败原因写到来源上供 UI 展示
       await this.sourceRepo
         .updateSyncResult(source.id, {
@@ -1713,6 +1736,78 @@ export class IngestionService {
         .catch(() => undefined);
       throw error; // 交给 runNextJob 将任务标记为 failed
     }
+  }
+
+  /**
+   * 翻页抓取遇到瞬时网络错误时重试。
+   *
+   * 抓取是只读操作，重试不会产生重复数据；下载链路早已有重试，但抓取以前一次
+   * 失败就会让整轮同步失败。只重试连接级错误（超时/连接重置/DNS 等），
+   * 4xx、证书错误和任务取消都不重试。
+   *
+   * 重试前刷新 lease：单次抓取最长 30s，连续几次失败可能超过 stale 阈值，
+   * 不心跳会被恢复逻辑误判为僵死任务。
+   */
+  private async syncPageWithRetry(
+    connector: ResourceConnector,
+    options: SyncOptions,
+    jobId: string,
+    leaseToken: string,
+  ): Promise<SyncPage> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await connector.sync(options);
+      } catch (error) {
+        const delayMs = SYNC_FETCH_RETRY_DELAYS_MS[attempt];
+        if (delayMs === undefined || !this.isRetryableFetchError(error)) {
+          throw error;
+        }
+        await this.assertSyncJobActive(jobId, leaseToken);
+        await this.touchJob(jobId, leaseToken);
+        this.logger.warn(
+          `Sync fetch attempt ${attempt + 1} failed, retrying in ${delayMs}ms: ${this.describeError(error)}`,
+        );
+        await this.sleep(delayMs);
+        // 退避期间任务可能已被取消/重置，醒来后再确认一次，避免多发起一轮抓取
+        await this.assertSyncJobActive(jobId, leaseToken);
+      }
+    }
+  }
+
+  /** 是否为值得重试的连接级错误（undici 的 fetch 把底层原因放在 cause 链里） */
+  private isRetryableFetchError(error: unknown): boolean {
+    if (!(error instanceof TypeError) || error.message !== 'fetch failed') return false;
+    let current: unknown = error;
+    for (let depth = 0; current instanceof Error && depth < 5; depth++) {
+      const code = (current as { code?: unknown }).code;
+      if (typeof code === 'string' && RETRYABLE_FETCH_ERROR_CODES.has(code)) return true;
+      current = (current as { cause?: unknown }).cause;
+    }
+    return false;
+  }
+
+  /**
+   * 拼出错误及其 cause 链的可读文本。
+   *
+   * undici 的 fetch 顶层只有一个 "fetch failed"，真正原因（如
+   * UND_ERR_CONNECT_TIMEOUT）在 cause 里；只存顶层 message 会让任务失败
+   * 原因无法排查。最多展开 4 层，避免异常链异常时死循环。
+   */
+  private describeError(error: unknown): string {
+    const parts: string[] = [];
+    let current: unknown = error;
+    for (let depth = 0; depth < 4 && current !== undefined && current !== null; depth++) {
+      if (!(current instanceof Error)) {
+        parts.push(String(current));
+        break;
+      }
+      const code = (current as { code?: unknown }).code;
+      const suffix =
+        typeof code === 'string' && !current.message.includes(code) ? ` (${code})` : '';
+      parts.push(`${current.message}${suffix}`);
+      current = (current as { cause?: unknown }).cause;
+    }
+    return parts.join(': ') || 'Unknown error';
   }
 
   /**
@@ -2236,13 +2331,13 @@ export class IngestionService {
   }
 
   /** 解析同步下载并发：来源 maxConcurrency 未配置/非法时回退到模块级默认，并设上限。
-   *  注意 maxConcurrency 的历史 DB 默认值是 1（死字段时代），
-   *  因此把 < 2 视为"未配置"，使用内置默认并发，避免存量来源从并发 4 悄悄掉到 1。 */
+   *  显式配置的 1 表示真的只跑 1 路；迁移已把存量来源的历史默认值 1 回填为默认并发，
+   *  因此这里不再把 1 当作「未配置」。 */
   private resolveDownloadConcurrency(value: number | null | undefined): number {
-    if (typeof value === 'number' && Number.isFinite(value) && value >= 2) {
-      return Math.min(Math.floor(value), SYNC_DOWNLOAD_CONCURRENCY_CAP);
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 1) {
+      return Math.min(Math.floor(value), SOURCE_MAX_CONCURRENCY_CAP);
     }
-    return SYNC_DOWNLOAD_CONCURRENCY;
+    return DEFAULT_SOURCE_MAX_CONCURRENCY;
   }
 
   private resolveDownloadInterval(source: {

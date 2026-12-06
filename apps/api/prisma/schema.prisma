@@ -100,7 +100,7 @@ model Source {
   robotsUrl             String?
   rateLimitPerMinute    Int       @default(30)
   downloadIntervalMs    Int       @default(1000)
-  maxConcurrency        Int       @default(1)
+  maxConcurrency        Int       @default(4)
   requiresReview        Boolean   @default(false)
   config                String?
   /// 定时自动同步间隔（小时）；null = 关闭，>0 = 每隔 N 小时自动拉取
@@ -115,11 +115,11 @@ model Source {
   createdAt             DateTime  @default(now())
   updatedAt             DateTime  @updatedAt
 
-  resources     Resource[]
-  locators      ResourceLocator[]
-  provenance    ResourceProvenance[]
-  ingestionJobs IngestionJob[]
-  downloadCategory          Category?     @relation("SourceDownloadCategory", fields: [downloadCategoryId], references: [id], onDelete: SetNull)
+  resources                 Resource[]
+  locators                  ResourceLocator[]
+  provenance                ResourceProvenance[]
+  ingestionJobs             IngestionJob[]
+  downloadCategory          Category?                        @relation("SourceDownloadCategory", fields: [downloadCategoryId], references: [id], onDelete: SetNull)
   referenceTermsAcceptances DesignReferenceTermsAcceptance[]
   designReferenceQuota      DesignReferenceQuota?
 
@@ -129,28 +129,28 @@ model Source {
 }
 
 model ResourceLocator {
-  id            String    @id @default(uuid())
-  resourceId    String
-  sourceId      String?
-  locatorType   String
-  url           String
-  canonicalUrl  String?
-  identityUrl   String?   @unique
-  externalId    String?
-  isPrimary     Boolean   @default(false)
-  httpStatus    Int?
-  contentType   String?
-  contentLength BigInt?
-  etag          String?
-  lastModified  DateTime?
-  lastCheckedAt DateTime?
-  lastError     String?
+  id                    String    @id @default(uuid())
+  resourceId            String
+  sourceId              String?
+  locatorType           String
+  url                   String
+  canonicalUrl          String?
+  identityUrl           String?   @unique
+  externalId            String?
+  isPrimary             Boolean   @default(false)
+  httpStatus            Int?
+  contentType           String?
+  contentLength         BigInt?
+  etag                  String?
+  lastModified          DateTime?
+  lastCheckedAt         DateTime?
+  lastError             String?
   /// 下载失败次数（成功下载后清零）；后台补漏任务据此做退避与上限
   downloadAttempts      Int       @default(0)
   /// 下次允许重试下载的时间；null 表示下一次补漏即可尝试
   nextDownloadAttemptAt DateTime?
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
 
   resource Resource @relation(fields: [resourceId], references: [id], onDelete: Cascade)
   source   Source?  @relation(fields: [sourceId], references: [id], onDelete: SetNull)
@@ -351,10 +351,10 @@ model Category {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  parent    Category?  @relation("CategoryTree", fields: [parentId], references: [id], onDelete: SetNull)
-  children  Category[] @relation("CategoryTree")
-  resources Resource[]
-  downloadSources Source[] @relation("SourceDownloadCategory")
+  parent          Category?  @relation("CategoryTree", fields: [parentId], references: [id], onDelete: SetNull)
+  children        Category[] @relation("CategoryTree")
+  resources       Resource[]
+  downloadSources Source[]   @relation("SourceDownloadCategory")
 
   @@unique([name, parentId])
   @@map("categories")
@@ -402,16 +402,15 @@ model DesignDocument {
   createdAt                 DateTime @default(now())
   updatedAt                 DateTime @updatedAt
 
-  versions                DesignVersion[]    @relation("DesignDocumentVersions")
-  currentPublishedVersion DesignVersion?     @relation("DesignDocumentCurrentVersion", fields: [currentPublishedVersionId], references: [id], onDelete: SetNull)
-  dependenciesFrom        DesignDependency[] @relation("DependencyFrom")
-  dependenciesTo          DesignDependency[] @relation("DependencyTo")
+  versions                DesignVersion[]      @relation("DesignDocumentVersions")
+  currentPublishedVersion DesignVersion?       @relation("DesignDocumentCurrentVersion", fields: [currentPublishedVersionId], references: [id], onDelete: SetNull)
+  dependenciesFrom        DesignDependency[]   @relation("DependencyFrom")
+  dependenciesTo          DesignDependency[]   @relation("DependencyTo")
   drafts                  DesignDraft[]
   tags                    DesignAssetTagLink[]
-  changeSetItems          ChangeSetItem[]
   accessLogs              DesignAccessLog[]
 
-  studioSessions           ChangeSession[]    @relation("DesignStudioSessions")
+  studioSessions ChangeSession[] @relation("DesignStudioSessions")
 
   @@index([kind, status])
   @@index([currentPublishedVersionId])
@@ -419,30 +418,25 @@ model DesignDocument {
 }
 
 model DesignVersion {
-  id                    String    @id @default(uuid())
-  documentId            String
-  versionNumber         Int
-  format                String    @default("token") // token | package | legacy
-  baseVersionId         String?
-  content               String
-  contentHash           String
-  summary               String?
-  changeKind            String    @default("create")
-  restoredFromVersionId String?
-  publishedAt           DateTime?
-  createdAt             DateTime  @default(now())
+  id            String    @id @default(uuid())
+  documentId    String
+  versionNumber Int
+  format        String    @default("token") // token | package | legacy
+  baseVersionId String?
+  content       String
+  contentHash   String
+  summary       String?
+  changeKind    String    @default("create")
+  publishedAt   DateTime?
+  createdAt     DateTime  @default(now())
 
   document              DesignDocument       @relation("DesignDocumentVersions", fields: [documentId], references: [id], onDelete: Cascade)
   baseVersion           DesignVersion?       @relation("VersionLineage", fields: [baseVersionId], references: [id], onDelete: SetNull)
   descendants           DesignVersion[]      @relation("VersionLineage")
-  restoredFromVersion   DesignVersion?       @relation("VersionRestore", fields: [restoredFromVersionId], references: [id], onDelete: SetNull)
-  restoredByVersions    DesignVersion[]      @relation("VersionRestore")
   currentForDocuments   DesignDocument[]     @relation("DesignDocumentCurrentVersion")
   draftVersions         DesignDraftVersion[]
-  candidateVersions     CandidateVersion[]
   dependenciesAsSource  DesignDependency[]   @relation("DependencySourceVersion")
   dependenciesAsTarget  DesignDependency[]   @relation("DependencyTargetVersion")
-  changeSetItems        ChangeSetItem[]
   referenceSnapshots    ReferenceSnapshot[]
   validationRuns        ValidationRun[]
   previewSnapshots      PreviewSnapshot[]
@@ -462,8 +456,8 @@ model DesignAssetFile {
   versionId String
   path      String
   target    String?
-  type      String   // registry:ui | registry:block | registry:file | asset:preview | asset:fixture | asset:doc
-  language  String   // tsx | css | json | md
+  type      String // registry:ui | registry:block | registry:file | asset:preview | asset:fixture | asset:doc
+  language  String // tsx | css | json | md
   content   String
   createdAt DateTime @default(now())
 
@@ -475,9 +469,9 @@ model DesignAssetFile {
 }
 
 model DesignAssetTag {
-  id    String @id @default(uuid())
-  name  String @unique
-  slug  String @unique
+  id    String               @id @default(uuid())
+  name  String               @unique
+  slug  String               @unique
   links DesignAssetTagLink[]
 
   @@map("design_asset_tags")
@@ -575,20 +569,17 @@ model DesignDraft {
   draftRevision Int       @default(1)
   status        String    @default("editing")
   lockVersion   Int       @default(1)
-  candidateSlotsUsed Int  @default(0)
   expiresAt     DateTime?
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
-  session              ChangeSession?       @relation(fields: [sessionId], references: [id], onDelete: SetNull)
-  document             DesignDocument       @relation(fields: [documentId], references: [id], onDelete: Cascade)
-  baseVersion          DesignVersion        @relation("DraftBaseVersion", fields: [baseVersionId], references: [id], onDelete: Restrict)
-  versions             DesignDraftVersion[]
-  candidates           CandidateProposal[]
-  files                DesignDraftFile[]
-  snapshots            DesignDraftSnapshot[]
-  changeSet            ChangeSet?
-  changeSetMemberships ChangeSetDraft[]
+  session     ChangeSession?        @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  document    DesignDocument        @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  baseVersion DesignVersion         @relation("DraftBaseVersion", fields: [baseVersionId], references: [id], onDelete: Restrict)
+  versions    DesignDraftVersion[]
+  candidates  CandidateProposal[]
+  files       DesignDraftFile[]
+  snapshots   DesignDraftSnapshot[]
 
   @@index([documentId, status])
   @@index([baseVersionId])
@@ -631,7 +622,7 @@ model DesignDraftSnapshot {
 model StudioMessage {
   id          String   @id @default(uuid())
   sessionId   String
-  role        String   // user | assistant | system
+  role        String // user | assistant | system
   content     String
   candidateId String?
   status      String   @default("sent")
@@ -666,85 +657,18 @@ model CandidateProposal {
   structuredDiff String?
   impactReport   String?
   status         String   @default("planned")
-  generationKey  String?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
-  draft            DesignDraft        @relation(fields: [draftId], references: [id], onDelete: Cascade)
-  baseVersion      DesignVersion      @relation("CandidateBaseVersion", fields: [baseVersionId], references: [id], onDelete: Restrict)
-  versions         CandidateVersion[]
+  draft            DesignDraft       @relation(fields: [draftId], references: [id], onDelete: Cascade)
+  baseVersion      DesignVersion     @relation("CandidateBaseVersion", fields: [baseVersionId], references: [id], onDelete: Restrict)
   validationRuns   ValidationRun[]
   previewSnapshots PreviewSnapshot[]
-  changeSetItems   ChangeSetItem[]    @relation("ChangeSetItemCandidate")
   tasks            DesignTask[]
 
-  @@unique([draftId, generationKey])
   @@index([draftId, status])
   @@index([baseVersionId])
   @@map("design_candidate_proposals")
-}
-
-model CandidateVersion {
-  id          String   @id @default(uuid())
-  candidateId String
-  versionId   String
-  createdAt   DateTime @default(now())
-
-  candidate CandidateProposal @relation(fields: [candidateId], references: [id], onDelete: Cascade)
-  version   DesignVersion     @relation(fields: [versionId], references: [id], onDelete: Restrict)
-
-  @@unique([candidateId, versionId])
-  @@map("design_candidate_versions")
-}
-
-model ChangeSet {
-  id                   String   @id @default(uuid())
-  draftId              String   @unique
-  status               String   @default("draft")
-  publishTransactionId String?
-  createdAt            DateTime @default(now())
-  updatedAt            DateTime @updatedAt
-
-  draft  DesignDraft      @relation(fields: [draftId], references: [id], onDelete: Cascade)
-  items  ChangeSetItem[]
-  drafts ChangeSetDraft[]
-
-  @@index([status, createdAt])
-  @@map("design_change_sets")
-}
-
-model ChangeSetDraft {
-  id          String   @id @default(uuid())
-  changeSetId String
-  draftId     String
-  createdAt   DateTime @default(now())
-
-  changeSet ChangeSet   @relation(fields: [changeSetId], references: [id], onDelete: Cascade)
-  draft     DesignDraft @relation(fields: [draftId], references: [id], onDelete: Cascade)
-
-  @@unique([changeSetId, draftId])
-  @@unique([draftId])
-  @@index([draftId])
-  @@map("design_change_set_drafts")
-}
-
-model ChangeSetItem {
-  id            String  @id @default(uuid())
-  changeSetId   String
-  documentId    String
-  baseVersionId String
-  candidateId   String?
-  selectedPatch String?
-  status        String  @default("pending")
-
-  changeSet   ChangeSet          @relation(fields: [changeSetId], references: [id], onDelete: Cascade)
-  document    DesignDocument     @relation(fields: [documentId], references: [id], onDelete: Cascade)
-  baseVersion DesignVersion      @relation(fields: [baseVersionId], references: [id], onDelete: Restrict)
-  candidate   CandidateProposal? @relation("ChangeSetItemCandidate", fields: [candidateId], references: [id], onDelete: SetNull)
-
-  @@unique([changeSetId, documentId])
-  @@index([documentId, status])
-  @@map("design_change_set_items")
 }
 
 model ReferenceSnapshot {
@@ -809,9 +733,9 @@ model PreviewSnapshot {
   candidate CandidateProposal? @relation(fields: [candidateId], references: [id], onDelete: Cascade)
   version   DesignVersion?     @relation(fields: [versionId], references: [id], onDelete: Cascade)
 
+  @@unique([versionId, viewport, state, kind])
   @@index([candidateId, viewport])
   @@index([versionId, viewport])
-  @@unique([versionId, viewport, state, kind])
   @@map("design_preview_snapshots")
 }
 
@@ -830,7 +754,6 @@ model DesignTask {
   startedAt      DateTime?
   leaseToken     String?
   leaseExpiresAt DateTime?
-  candidateSlotsReleasedAt DateTime?
   finishedAt     DateTime?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
@@ -879,10 +802,10 @@ model DesignReferenceTermsAcceptance {
 
 /// One row per source makes the per-minute reference reservation atomic across workers.
 model DesignReferenceQuota {
-  sourceId      String   @id
+  sourceId        String   @id
   windowStartedAt DateTime
-  count         Int      @default(0)
-  updatedAt     DateTime @updatedAt
+  count           Int      @default(0)
+  updatedAt       DateTime @updatedAt
 
   source Source @relation(fields: [sourceId], references: [id], onDelete: Cascade)
 

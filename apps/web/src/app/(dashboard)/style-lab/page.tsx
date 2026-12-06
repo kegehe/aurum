@@ -93,9 +93,7 @@ function ColorSwatch({ hex, label }: { hex: string; label?: string }) {
         )}
         style={{ backgroundColor: hex }}
       >
-        {copied && (
-          <Check className="absolute inset-0 m-auto h-4 w-4 text-white drop-shadow" />
-        )}
+        {copied && <Check className="absolute inset-0 m-auto h-4 w-4 text-white drop-shadow" />}
       </span>
       <span className="max-w-full truncate text-xs text-muted-foreground">{label ?? hex}</span>
     </button>
@@ -123,8 +121,12 @@ export default function StyleLabPage() {
   const [creatingReferenceDraft, setCreatingReferenceDraft] = useState(false);
 
   useEffect(() => {
-    getStyleHealth().then(setHealth).catch(() => undefined);
-    listDesignDocuments('theme').then(setThemeDocuments).catch(() => undefined);
+    getStyleHealth()
+      .then(setHealth)
+      .catch(() => undefined);
+    listDesignDocuments('theme')
+      .then(setThemeDocuments)
+      .catch(() => undefined);
   }, []);
 
   // 降级退避窗口是服务端状态，会自己到期。只在降级期间轮询，让倒计时跟着走、
@@ -132,7 +134,9 @@ export default function StyleLabPage() {
   useEffect(() => {
     if (!health?.degraded) return;
     const timer = window.setInterval(() => {
-      getStyleHealth().then(setHealth).catch(() => undefined);
+      getStyleHealth()
+        .then(setHealth)
+        .catch(() => undefined);
     }, 30_000);
     return () => window.clearInterval(timer);
   }, [health?.degraded]);
@@ -185,7 +189,9 @@ export default function StyleLabPage() {
       if (analyzeSeqRef.current === seq) {
         setAnalyzing(false);
         // 分析可能触发 AI 降级缓存，刷新 health 让顶部模式提示保持诚实
-        getStyleHealth().then(setHealth).catch(() => undefined);
+        getStyleHealth()
+          .then(setHealth)
+          .catch(() => undefined);
       }
     }
   };
@@ -357,9 +363,44 @@ export default function StyleLabPage() {
           {themeDocuments.length > 0 && (
             <Card className="border-sky-200 bg-sky-50">
               <CardContent className="flex flex-wrap items-center gap-3 p-4">
-                <div className="min-w-48 flex-1"><p className="text-sm font-medium text-sky-900">将分析结果作为参考草稿</p><p className="text-xs text-sky-800">仅保存为 inspiration_only 快照，不会直接覆盖主题。</p></div>
-                <select value={referenceThemeId} onChange={(event) => setReferenceThemeId(event.target.value)} className="h-9 rounded-md border border-sky-300 bg-white px-2 text-sm"><option value="">选择目标主题</option>{themeDocuments.map((document) => <option key={document.id} value={document.id}>{document.name}</option>)}</select>
-                <Button disabled={!referenceThemeId || creatingReferenceDraft} onClick={async () => { if (!referenceThemeId) return; setCreatingReferenceDraft(true); try { await createReferenceDraft(referenceThemeId, profile as unknown as Record<string, unknown>); toast.success('参考草稿已创建，可在设计运营台继续生成候选'); } catch (error) { toast.error(error instanceof Error ? error.message : '创建参考草稿失败'); } finally { setCreatingReferenceDraft(false); } }}>创建参考草稿</Button>
+                <div className="min-w-48 flex-1">
+                  <p className="text-sm font-medium text-sky-900">将分析结果作为参考草稿</p>
+                  <p className="text-xs text-sky-800">
+                    仅保存为 inspiration_only 快照，不会直接覆盖主题。
+                  </p>
+                </div>
+                <select
+                  value={referenceThemeId}
+                  onChange={(event) => setReferenceThemeId(event.target.value)}
+                  className="h-9 rounded-md border border-sky-300 bg-white px-2 text-sm"
+                >
+                  <option value="">选择目标主题</option>
+                  {themeDocuments.map((document) => (
+                    <option key={document.id} value={document.id}>
+                      {document.name}
+                    </option>
+                  ))}
+                </select>
+                <Button
+                  disabled={!referenceThemeId || creatingReferenceDraft}
+                  onClick={async () => {
+                    if (!referenceThemeId) return;
+                    setCreatingReferenceDraft(true);
+                    try {
+                      await createReferenceDraft(
+                        referenceThemeId,
+                        profile as unknown as Record<string, unknown>,
+                      );
+                      toast.success('参考草稿已创建，可在设计运营台继续生成候选');
+                    } catch (error) {
+                      toast.error(error instanceof Error ? error.message : '创建参考草稿失败');
+                    } finally {
+                      setCreatingReferenceDraft(false);
+                    }
+                  }}
+                >
+                  创建参考草稿
+                </Button>
               </CardContent>
             </Card>
           )}
@@ -390,18 +431,21 @@ export default function StyleLabPage() {
                   ))}
                 </div>
                 <div className="mt-3 flex flex-wrap gap-2">
-                  {[profile.colorPalette.primary, profile.colorPalette.background, profile.colorPalette.accent].map(
-                    (c, i) =>
-                      c ? (
-                        <Badge key={i} variant="secondary" className="gap-1.5 font-normal">
-                          <span
-                            className="h-3 w-3 rounded-full border"
-                            style={{ backgroundColor: c.hex }}
-                          />
-                          {c.role} · {c.hex}
-                          {c.approxName ? ` · ${c.approxName}` : ''}
-                        </Badge>
-                      ) : null,
+                  {[
+                    profile.colorPalette.primary,
+                    profile.colorPalette.background,
+                    profile.colorPalette.accent,
+                  ].map((c, i) =>
+                    c ? (
+                      <Badge key={i} variant="secondary" className="gap-1.5 font-normal">
+                        <span
+                          className="h-3 w-3 rounded-full border"
+                          style={{ backgroundColor: c.hex }}
+                        />
+                        {c.role} · {c.hex}
+                        {c.approxName ? ` · ${c.approxName}` : ''}
+                      </Badge>
+                    ) : null,
                   )}
                 </div>
               </div>
@@ -415,7 +459,9 @@ export default function StyleLabPage() {
                   <p className="text-sm text-muted-foreground">
                     {profile.typography.familyTrait}
                     {profile.typography.suggestedFont && (
-                      <span className="ml-1 text-xs">（建议：{profile.typography.suggestedFont}）</span>
+                      <span className="ml-1 text-xs">
+                        （建议：{profile.typography.suggestedFont}）
+                      </span>
                     )}
                   </p>
                   <ul className="mt-2 space-y-1">
@@ -498,7 +544,9 @@ export default function StyleLabPage() {
                         <div className="min-w-0">
                           <p className="truncate text-sm font-medium">{v.name}</p>
                           {v.description && (
-                            <p className="truncate text-xs text-muted-foreground">{v.description}</p>
+                            <p className="truncate text-xs text-muted-foreground">
+                              {v.description}
+                            </p>
                           )}
                         </div>
                         {active && <Check className="h-4 w-4 shrink-0 text-primary" />}
@@ -523,7 +571,9 @@ export default function StyleLabPage() {
                   <div className="mb-2 flex items-center justify-between">
                     <h3 className="text-sm font-medium">生图提示词</h3>
                   </div>
-                  <p className="mb-3 text-xs text-amber-600">{selected.imagePrompt.referenceNote}</p>
+                  <p className="mb-3 text-xs text-amber-600">
+                    {selected.imagePrompt.referenceNote}
+                  </p>
                   <Tabs defaultValue="midjourney">
                     <TabsList>
                       <TabsTrigger value="midjourney">Midjourney</TabsTrigger>
@@ -531,10 +581,16 @@ export default function StyleLabPage() {
                       <TabsTrigger value="flux">Flux</TabsTrigger>
                     </TabsList>
                     <TabsContent value="midjourney">
-                      <PromptBlock text={selected.imagePrompt.midjourney} label="Midjourney 提示词" />
+                      <PromptBlock
+                        text={selected.imagePrompt.midjourney}
+                        label="Midjourney 提示词"
+                      />
                     </TabsContent>
                     <TabsContent value="stableDiffusion">
-                      <PromptBlock text={selected.imagePrompt.stableDiffusion} label="Stable Diffusion 提示词" />
+                      <PromptBlock
+                        text={selected.imagePrompt.stableDiffusion}
+                        label="Stable Diffusion 提示词"
+                      />
                     </TabsContent>
                     <TabsContent value="flux">
                       <PromptBlock text={selected.imagePrompt.flux} label="Flux 提示词" />

@@ -7,9 +7,9 @@
 - **资源管理**：单文件/批量上传（SHA-256 去重、MIME 识别）、元数据编辑、下载与内联预览、缩略图、关键词/类型/分类/时间/大小的搜索筛选与排序、批量移动与收藏、软删除回收站、树形分类。
 - **处理任务**：缩略图、转码、文本提取等异步任务。默认在 API 进程内轮询执行；设 `EXECUTION_ENABLED=false` 可把执行拆到独立 Worker 进程。
 - **外部资源接入**：来源配置、链接导入、SSRF 防护（DoH 出站解析）、Civitai/GitHub/RSS 定时自动同步、页面 HTML 快照、链接健康检查与策略门禁；下载失败自动退避重试（最多 5 次）并可手动批量补漏，资源库直接标注「下载失败/待下载」。
-- **AI**：样式实验室（视觉样式分析，未配置 Key 或调用失败时自动降级为本地确定性分析）、AI 设计运营台（设计资产版本化治理 + AI 候选 + 对比度门禁 + 受控渲染 + 只读导出，含**一句话创建**：只填一个输入框，类别（配色/组件/动效）、配色与命名都由模型判断 → 预览 → 一键发布；需要精细控制时走高级模式（选配色 → 挑现成效果 → 微调））、页面内运行时 AI 配置管理（多套 Key 切换、连通性测试，无需重启）。
+- **AI**：样式实验室（视觉样式分析，未配置 Key 或调用失败时自动降级为本地确定性分析）、AI 设计运营台（设计资产版本化治理 + AI 生成方案 + 对比度门禁 + 受控渲染 + 只读导出，含**一句话创建**：只填一个输入框，类别（配色/组件/动效）、配色与命名都由模型判断 → 预览 → 一键发布；需要精细控制时走高级模式（选配色 → 挑现成效果 → 微调））、页面内运行时 AI 配置管理（多套 Key 切换、连通性测试，无需重启）。
 - **统计与一致性**：概览与资源类型统计、存储文件一致性检查。
-- **前端**：Next.js 15 管理界面 — 仪表盘、资源库与详情、上传、添加链接、任务中心、来源管理、处理任务、回收站、样式实验室、设计运营台（一句话生成 `/design-library`、高级模式 `/design-library/advanced`、审核台 `/design-library/review`）、设置（AI 配置）。
+- **前端**：Next.js 15 管理界面 — 仪表盘、资源库与详情、上传、添加链接、任务中心、来源管理、处理任务、回收站、样式实验室、设计运营台（一句话生成 `/design-library`、高级模式 `/design-library/advanced`）、设置（AI 配置）。
 
 ## 技术栈
 
@@ -35,46 +35,51 @@ pnpm dev
 
 - Web: `http://localhost:3001`
 - API: `http://localhost:3000/api`（健康检查 `/api/health`）
+- 渲染服务: `http://127.0.0.1:3002`（健康检查 `/health`）
 - SQLite: `apps/api/prisma/prisma/dev.db`（`DATABASE_URL` 相对 schema 目录解析，以实际 `.env` 为准），本地文件: `storage/`
 
-默认 `pnpm dev` 会并发启动 API、Web、Worker 和独立渲染服务（入口 `scripts/dev.mjs`）。处理任务由 API 与 Worker 共同消费，`claimNext` 的原子认领保证同一任务不会被重复执行。只想让 Worker 执行、API 只入队时：
+默认 `pnpm dev` 会并发启动 API、Web、Worker 和独立渲染服务（入口 `scripts/dev.mjs`）。上面复制的根目录 `.env.example` 已写上 `DESIGN_RENDERER_URL=http://127.0.0.1:3002`，预览编译、资产截图和候选夹具截图都会发给这个渲染服务。旧的 `apps/api/.env` 如果没写这一项，`pnpm dev` 会补上同一地址。地址留空（显式写成空字符串）时，这些截图才在 API/Worker 本进程完成；地址已写上但 3002 没启动时，请求直接失败，不会退回本进程。处理任务由 API 与 Worker 共同消费，`claimNext` 的原子认领保证同一任务不会被重复执行。只想拆开进程时，渲染服务也要单独启动：
 
 ```bash
 EXECUTION_ENABLED=false pnpm dev:api   # 只入队，不认领任务
 pnpm dev:worker                        # 只跑处理任务，摄入调度仍留在 API
+pnpm dev:renderer                      # 预览编译与资产截图
 ```
 
-两进程共用一个 SQLite 库，启动时自动开启 `journal_mode=WAL` 与 `busy_timeout`；Worker 必须以 `apps/api` 为工作目录启动（`@aurum/worker` 的 start 脚本已如此处理）。
+API 与 Worker 共用一个 SQLite 库，启动时自动开启 `journal_mode=WAL` 与 `busy_timeout`；Worker 必须以 `apps/api` 为工作目录启动（`@aurum/worker` 的 start 脚本已如此处理）。渲染服务不访问数据库。
 
 ## 常用命令
 
-| 命令                                      | 说明                                                    |
-| ----------------------------------------- | ------------------------------------------------------- |
-| `pnpm dev`                                | 清理旧 dev 进程树后，构建并启动 API/Web/Worker/渲染服务 |
-| `pnpm dev:api` / `dev:web` / `dev:worker` | 单独启动某个进程                                        |
-| `pnpm test`                               | 运行 API 单元测试                                       |
-| `pnpm typecheck` / `pnpm lint`            | 全 workspace 类型检查 / lint                            |
-| `pnpm build:api` / `pnpm build:web`       | 生产构建                                                |
-| `pnpm db:migrate` / `db:seed`             | Prisma 迁移 / 写入默认分类                              |
-| `pnpm db:studio` / `pnpm db:generate`     | Prisma Studio / 重新生成客户端                          |
+| 命令                                                       | 说明                                                    |
+| ---------------------------------------------------------- | ------------------------------------------------------- |
+| `pnpm dev`                                                 | 清理旧 dev 进程树后，构建并启动 API/Web/Worker/渲染服务 |
+| `pnpm dev:api` / `dev:web` / `dev:worker` / `dev:renderer` | 单独启动某个进程                                        |
+| `pnpm test`                                                | 运行 API 单元测试                                       |
+| `pnpm typecheck` / `pnpm lint`                             | 全 workspace 类型检查 / lint                            |
+| `pnpm format` / `pnpm format:check`                        | Prettier 格式化 / 只检查不改文件                        |
+| `pnpm build:api` / `pnpm build:web`                        | 生产构建                                                |
+| `pnpm db:migrate` / `db:seed`                              | Prisma 迁移 / 写入默认分类                              |
+| `pnpm db:studio` / `pnpm db:generate`                      | Prisma Studio / 重新生成客户端                          |
 
-交付前验收：`pnpm test && pnpm typecheck && pnpm lint && pnpm build:api && pnpm build:web`（最近一次结果见 [docs/delivery-notes.md](docs/delivery-notes.md)）。
+交付前验收：`pnpm format:check && pnpm test && pnpm typecheck && pnpm lint && pnpm build:api && pnpm build:web`（最近一次结果见 [docs/delivery-notes.md](docs/delivery-notes.md)）。
 
 ## 配置
 
-全部变量及注释见 [.env.example](.env.example)（API 读 `apps/api/.env`，Web 读 `apps/web/.env.local`）。最常改动的：
+API 环境变量只维护根目录 [.env.example](.env.example) 这一份，按快速开始复制到 `apps/api/.env`。Web 读 `apps/web/.env.local`（来自 `apps/web/.env.example`）。最常改动的：
 
-| 变量                 | 说明                              | 默认                   |
-| -------------------- | --------------------------------- | ---------------------- |
-| `PORT`               | API 端口                          | `3000`                 |
-| `DATABASE_URL`       | Prisma 数据库连接                 | `file:./prisma/dev.db` |
-| `STORAGE_ROOT`       | 本地存储根目录（相对 `apps/api`） | `../../storage`        |
-| `MAX_UPLOAD_SIZE_MB` | 单文件上传上限                    | `1024`                 |
-| `EXECUTION_ENABLED`  | 本进程是否执行处理任务            | `true`                 |
-| `WORKER_STALE_JOB_TIMEOUT_MS` | 处理中任务超过该时长没有心跳视为卡死并自动回收 | `300000`（5 分钟） |
-| `WORKER_MAX_EXECUTION_MS` | 单次执行超过该时长强制回收（兜底处理器挂起） | `1800000`（30 分钟） |
-| `ANTHROPIC_API_KEY`  | AI Key 环境变量回退，页面配置优先 | （空）                 |
-| `GITHUB_TOKEN`       | GitHub 同步限额与私有仓库         | （空）                 |
+| 变量                          | 说明                                                   | 默认                    |
+| ----------------------------- | ------------------------------------------------------ | ----------------------- |
+| `PORT`                        | API 端口                                               | `3000`                  |
+| `DATABASE_URL`                | Prisma 数据库连接                                      | `file:./prisma/dev.db`  |
+| `STORAGE_ROOT`                | 本地存储根目录（相对 `apps/api`）                      | `../../storage`         |
+| `MAX_UPLOAD_SIZE_MB`          | 单文件上传上限                                         | `1024`                  |
+| `EXECUTION_ENABLED`           | 本进程是否执行处理任务                                 | `true`                  |
+| `WORKER_STALE_JOB_TIMEOUT_MS` | 处理中任务超过该时长没有心跳视为卡死并自动回收         | `300000`（5 分钟）      |
+| `WORKER_MAX_EXECUTION_MS`     | 单次执行超过该时长强制回收（兜底处理器挂起）           | `1800000`（30 分钟）    |
+| `ANTHROPIC_API_KEY`           | AI Key 环境变量回退，页面配置优先                      | （空）                  |
+| `DESIGN_RENDERER_URL`         | 独立渲染服务地址。留空则 API/Worker 在本进程编译并截图 | `http://127.0.0.1:3002` |
+| `DESIGN_RENDERER_KEY`         | 与渲染服务相同的密钥；绑定非回环地址时必填             | （空）                  |
+| `GITHUB_TOKEN`                | GitHub 同步限额与私有仓库                              | （空）                  |
 
 本机经本地代理（Clash/V2Ray 等）访问外网时，必须配置 `HTTP_PROXY` / `HTTPS_PROXY`，否则后端 fetch 不走系统代理，外部同步会报 `fetch failed`。
 
@@ -85,6 +90,7 @@ aurum/
 ├── apps/
 │   ├── api/               # NestJS API；src/modules 下按业务模块划分，路由前缀 /api
 │   │   └── prisma/        # Prisma schema、迁移、seed
+│   ├── design-renderer/   # 独立预览编译与截图（默认 127.0.0.1:3002）
 │   ├── web/               # Next.js 前端
 │   └── worker/            # 独立处理任务 Worker（转发 @aurum/api 的 worker 入口）
 ├── packages/shared-types/ # 前后端共享类型与枚举
@@ -129,3 +135,4 @@ aurum/
 - [外部资源接入与治理实施方案](docs/外部资源接入与治理实施方案.md) / [执行路径](docs/外部资源接入执行路径.md)
 - [AI 设计运营方案](docs/ai-native-design-operations-plan.md)
 - [设计工作室 v2：资产库 + 工作台 + AI 接入](docs/design-studio-v2.md)
+- [UI Moments：36 个微交互入库说明](docs/ui-moments.md)

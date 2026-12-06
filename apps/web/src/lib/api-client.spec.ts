@@ -323,9 +323,9 @@ describe('multipart 上传', () => {
     const controller = new AbortController();
     controller.abort();
 
-    await expect(upload('/upload', new FormData(), { signal: controller.signal })).rejects.toMatchObject(
-      { name: 'AbortError' },
-    );
+    await expect(
+      upload('/upload', new FormData(), { signal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
     expect(FakeXhr.instances).toHaveLength(0);
   });
 });

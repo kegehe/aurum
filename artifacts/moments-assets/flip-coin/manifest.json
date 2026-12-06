@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-flip-coin",
+  "name": "微交互 · 硬币翻转",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Flip Coin（硬币翻转）：椭圆硬币绕横轴翻转，翻到侧面时压到最窄，落到正面时补一道扫光。扫光只出现一次，反复扫就变成塑料了。",
+  "whenToUse": "需要「椭圆硬币绕横轴翻转，翻到侧面时压到最窄，落到正面时补一道扫光」这类反馈时；触发方式为 continuous，时长 1600ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Flip Coin",
+    "硬币",
+    "3D",
+    "扫光"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/flip-coin.tsx",
+      "target": "components/moments/flip-coin.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/flip-coin.css",
+      "target": "components/moments/flip-coin.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "硬币翻转",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "1600ms",
+    "easing": "cubic-bezier(0.45,0,0.55,1)",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "椭圆硬币绕横轴翻转，翻到侧面时压到最窄，落到正面时补一道扫光。扫光只出现一次，反复扫就变成塑料了。",
+    "usage": "用于硬币翻转这类微反馈；1600ms / cubic-bezier(0.45,0,0.55,1)",
+    "examples": [
+      "<FlipCoin />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

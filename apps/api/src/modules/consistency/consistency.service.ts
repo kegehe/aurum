@@ -26,10 +26,14 @@ export class ConsistencyService {
   ) {}
 
   async check(): Promise<ConsistencyReport> {
-    const [dbPaths, storageObjects] = await Promise.all([
+    const [resourcePaths, designPaths, storageObjects] = await Promise.all([
       this.consistencyRepo.listResourceFilePaths(),
+      this.consistencyRepo.listDesignArtifactPaths(),
       this.storage.listObjects(),
     ]);
+    // 去重：resourceFile.storagePath 不唯一，且设计产物引用集与资源文件集可能
+    // 出现同一路径。否则 databaseFileCount 会虚高，缺失文件也会重复上报。
+    const dbPaths = [...new Set([...resourcePaths, ...designPaths])];
     const storageKeys = storageObjects.map((object) => object.key);
 
     const dbPathSet = new Set(dbPaths);
@@ -66,17 +70,15 @@ export class ConsistencyService {
 /**
  * 是否豁免"孤儿文件"上报。
  *
- * 现在有两类：
- * - `temp/`：上传中转，由 temp-cleanup-cron 负责回收
- * - `design-previews/`、`design-diffs/`：设计运营台的渲染产物。它们的归属记录在
- *   PreviewSnapshot / 渲染任务 result 里，不在 resourceFile 表——而本模块只比对
- *   resourceFile.storagePath，所以这些文件会被无条件算成孤儿。候选删除会回收
- *   自己的产物，这里豁免只是为了不产生持续噪音。
+ * 只剩 `temp/`：上传中转，由 temp-cleanup-cron 负责回收。
  *
- * 注意本模块**只报告不清理**，所以豁免不会导致文件被漏删。
+ * 设计运营台的渲染产物（`design-previews/`、`design-diffs/`）曾经被整体豁免，
+ * 因为归属记录不在 resourceFile 表里。但那样一来，渲染器写盘后写库失败留下的
+ * PNG 永远不会被看见。现在这些引用由 listDesignArtifactPaths() 提供，无引用的
+ * 产物会正常出现在孤儿列表里。
+ *
+ * 注意本模块**只报告不清理**，所以列入报告不会导致文件被自动删除。
  */
 function isExemptFromOrphanReport(key: string): boolean {
-  return (
-    key.startsWith('temp/') || key.startsWith('design-previews/') || key.startsWith('design-diffs/')
-  );
+  return key.startsWith('temp/');
 }

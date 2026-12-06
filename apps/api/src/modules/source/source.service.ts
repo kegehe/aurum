@@ -4,28 +4,16 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import * as fs from 'node:fs/promises';
-import * as path from 'node:path';
 import { Prisma } from '@prisma/client';
 import { SourceRepository } from './repositories/source.repository';
 import { CreateSourceDto } from './dto/create-source.dto';
 import { UpdateSourceDto } from './dto/update-source.dto';
 import { QuerySourcesDto } from './dto/query-sources.dto';
 import { AcquisitionMode } from '../../common/constants/enums';
+import { DEFAULT_SOURCE_MAX_CONCURRENCY } from '../../common/constants/download';
 
 /** 合法的 allowedModes 值集合 */
 const VALID_MODES = new Set(Object.values(AcquisitionMode));
-
-/** 存储根目录下的系统角色目录（非用户自定义来源目录），目录枚举时排除 */
-const SYSTEM_STORAGE_DIRS = new Set([
-  'originals',
-  'thumbnails',
-  'previews',
-  'extracted-text',
-  'transcodes',
-  'temp',
-]);
 
 /**
  * 来源配置应用服务
@@ -33,37 +21,7 @@ const SYSTEM_STORAGE_DIRS = new Set([
  */
 @Injectable()
 export class SourceService {
-  constructor(
-    private readonly sourceRepo: SourceRepository,
-    private readonly config: ConfigService,
-  ) {}
-
-  /**
-   * 获取可选的下载目录列表（供前端“选择目录”）。
-   * 并集 = 已有来源配置的 downloadDirectory（去重） ∪ 存储根目录下已存在的一级自定义目录。
-   */
-  async listDownloadDirectories(): Promise<string[]> {
-    const fromDb = (await this.sourceRepo.findDownloadDirectories())
-      .map((row) => row.downloadDirectory as string)
-      .filter(Boolean);
-    const set = new Set(fromDb);
-
-    // 存储根目录下已存在的一级目录（排除系统角色目录）也可直接复用
-    const root = path.resolve(this.config.get<string>('storage.root') || './storage');
-    try {
-      const entries = await fs.readdir(root, { withFileTypes: true });
-      for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
-        if (SYSTEM_STORAGE_DIRS.has(entry.name)) continue;
-        if (entry.name.startsWith('_') || entry.name.startsWith('.')) continue;
-        set.add(entry.name);
-      }
-    } catch {
-      // root 不存在（首次运行）时忽略，仅返回 DB 中的目录
-    }
-
-    return [...set].sort((a, b) => a.localeCompare(b));
-  }
+  constructor(private readonly sourceRepo: SourceRepository) {}
 
   /** 分页查询来源列表 */
   async listSources(query: QuerySourcesDto) {
@@ -117,7 +75,7 @@ export class SourceService {
         robotsUrl: dto.robotsUrl,
         rateLimitPerMinute: dto.rateLimitPerMinute ?? 30,
         downloadIntervalMs: dto.downloadIntervalMs ?? 1000,
-        maxConcurrency: dto.maxConcurrency ?? 1,
+        maxConcurrency: dto.maxConcurrency ?? DEFAULT_SOURCE_MAX_CONCURRENCY,
         requiresReview,
         config: dto.config,
         autoSyncIntervalHours: dto.autoSyncIntervalHours,
@@ -173,7 +131,9 @@ export class SourceService {
         autoSyncIntervalHours:
           dto.autoSyncIntervalHours === undefined ? undefined : dto.autoSyncIntervalHours,
         downloadDirectory:
-          dto.downloadDirectory === undefined ? undefined : (dto.downloadDirectory as string | null),
+          dto.downloadDirectory === undefined
+            ? undefined
+            : (dto.downloadDirectory as string | null),
         downloadCategoryId:
           dto.downloadCategoryId === undefined
             ? undefined

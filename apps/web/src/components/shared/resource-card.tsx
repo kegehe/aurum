@@ -2,7 +2,7 @@
 
 import { memo, useCallback } from 'react';
 import Link from 'next/link';
-import { ExternalLink, Globe, Heart, RotateCcw, Trash2, Wand2 } from 'lucide-react';
+import { Copy, ExternalLink, Globe, Heart, RotateCcw, Trash2, Wand2 } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { ResourcePreview } from './resource-preview';
 import { ResourceTypeBadge } from './resource-type-badge';
@@ -59,6 +59,10 @@ function ResourceCardComponent({
   const remoteStatus = isRemote ? (resource.downloadError ? '下载失败' : '待下载') : null;
   // 详情页链接：在资源库上下文内导航时携带当前筛选/排序查询串，供详情页左右箭头定位相邻资源
   const detailHref = `/resources/${resource.id}${contextQuery ? `?${contextQuery}` : ''}`;
+  // 原资源同样要带上当前视图上下文，否则它的左右箭头会退化成根目录默认视图
+  const duplicateOriginHref = resource.duplicateOfId
+    ? `/resources/${resource.duplicateOfId}${contextQuery ? `?${contextQuery}` : ''}`
+    : null;
 
   const handleDelete = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -105,6 +109,7 @@ function ResourceCardComponent({
             checked={selected ?? false}
             onChange={handleToggle}
             onClick={(e) => e.stopPropagation()}
+            aria-label={`选择资源 ${title}`}
             className="h-4 w-4 rounded border-gray-300"
           />
         </div>
@@ -186,6 +191,26 @@ function ResourceCardComponent({
         )}
         <div className="flex items-center gap-2">
           <ResourceTypeBadge type={resource.resourceType} />
+          {duplicateOriginHref &&
+            (selectMode ? (
+              <span
+                className="inline-flex shrink-0 items-center gap-0.5 rounded bg-warning/10 px-1.5 py-0.5 text-[11px] text-warning"
+                title="与另一条资源内容重复"
+              >
+                <Copy className="h-3 w-3" />
+                重复
+              </span>
+            ) : (
+              <Link
+                href={duplicateOriginHref}
+                onClick={(event) => event.stopPropagation()}
+                className="inline-flex shrink-0 items-center gap-0.5 rounded bg-warning/10 px-1.5 py-0.5 text-[11px] text-warning hover:underline"
+                title="与另一条资源内容重复，点击查看原资源"
+              >
+                <Copy className="h-3 w-3" />
+                重复
+              </Link>
+            ))}
           {isLink && <span className="text-xs text-muted-foreground">链接</span>}
           {isRemote && (
             <span

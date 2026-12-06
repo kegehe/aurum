@@ -197,9 +197,7 @@ export default function UploadPage() {
     if (uploadingRef.current) return;
 
     // 只处理待上传（pending）与失败（error）的文件；已成功的跳过，避免重复上传
-    const targets = queue.filter(
-      (item) => item.status === 'pending' || item.status === 'error',
-    );
+    const targets = queue.filter((item) => item.status === 'pending' || item.status === 'error');
     if (targets.length === 0) return;
 
     uploadingRef.current = true;
@@ -397,11 +395,7 @@ export default function UploadPage() {
         applyResults(canceled);
 
         if (canceled) {
-          toast.info(
-            successCount > 0
-              ? `已取消上传，本轮已成功 ${successCount} 个`
-              : '已取消上传',
-          );
+          toast.info(successCount > 0 ? `已取消上传，本轮已成功 ${successCount} 个` : '已取消上传');
         } else if (failCount === 0) {
           toast.success(`上传完成：${successCount} 个文件全部成功`);
         } else {
@@ -435,11 +429,15 @@ export default function UploadPage() {
 
   const uploadedPercent =
     round && round.total > 0 ? Math.min(100, Math.round((round.loaded / round.total) * 100)) : 0;
-  const remainingSeconds = round && round.speed > 0 ? (round.total - round.loaded) / round.speed : 0;
+  const remainingSeconds =
+    round && round.speed > 0 ? (round.total - round.loaded) / round.speed : 0;
   // 速度/剩余时间分开拼：总字节为 0（全是空文件）时不该渲染出空的“剩余 ”
   const transferDetail =
     round && round.speed > 0
-      ? [`${formatBytes(round.speed)}/s`, remainingSeconds > 0 ? `剩余 ${formatRemaining(remainingSeconds)}` : '']
+      ? [
+          `${formatBytes(round.speed)}/s`,
+          remainingSeconds > 0 ? `剩余 ${formatRemaining(remainingSeconds)}` : '',
+        ]
           .filter(Boolean)
           .join(' · ')
       : '';
@@ -483,10 +481,15 @@ export default function UploadPage() {
             ref={dropZoneRef}
             role="button"
             tabIndex={uploading ? -1 : 0}
-            onDragOver={(e) => { e.preventDefault(); if (!uploading) setDragover(true); }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (!uploading) setDragover(true);
+            }}
             onDragLeave={() => setDragover(false)}
             onDrop={handleDrop}
-            onClick={() => { if (!uploading) fileInputRef.current?.click(); }}
+            onClick={() => {
+              if (!uploading) fileInputRef.current?.click();
+            }}
             onKeyDown={(e) => {
               if (uploading) return;
               if (e.key === 'Enter' || e.key === ' ') {
@@ -558,7 +561,9 @@ export default function UploadPage() {
                         {formatBytes(round.loaded)} / {formatBytes(round.total)}
                       </span>
                       <span>
-                        {serverProcessing ? '已传完，等待服务端校验' : transferDetail || '正在测速…'}
+                        {serverProcessing
+                          ? '已传完，等待服务端校验'
+                          : transferDetail || '正在测速…'}
                       </span>
                     </div>
                   </div>
@@ -569,11 +574,22 @@ export default function UploadPage() {
                   // 字节发完、响应未回：后端在算哈希/落库
                   const fileSending = (item.progress ?? 0) >= 0.999;
                   return (
-                    <div key={item.id} className="flex items-center gap-3 rounded-md border px-3 py-2">
-                      {item.status === 'pending' && <FileText className="h-5 w-5 text-muted-foreground" />}
-                      {item.status === 'uploading' && <Loader2 className="h-5 w-5 animate-spin text-primary" />}
-                      {item.status === 'success' && <CheckCircle2 className="h-5 w-5 text-success" />}
-                      {item.status === 'error' && <AlertCircle className="h-5 w-5 text-destructive" />}
+                    <div
+                      key={item.id}
+                      className="flex items-center gap-3 rounded-md border px-3 py-2"
+                    >
+                      {item.status === 'pending' && (
+                        <FileText className="h-5 w-5 text-muted-foreground" />
+                      )}
+                      {item.status === 'uploading' && (
+                        <Loader2 className="h-5 w-5 animate-spin text-primary" />
+                      )}
+                      {item.status === 'success' && (
+                        <CheckCircle2 className="h-5 w-5 text-success" />
+                      )}
+                      {item.status === 'error' && (
+                        <AlertCircle className="h-5 w-5 text-destructive" />
+                      )}
 
                       <div className="flex-1 min-w-0">
                         <p className="truncate text-sm font-medium">{item.file.name}</p>
@@ -607,7 +623,12 @@ export default function UploadPage() {
                       </div>
 
                       {(item.status === 'pending' || item.status === 'error') && (
-                        <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => removeFile(item.id)}>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-7 w-7"
+                          onClick={() => removeFile(item.id)}
+                        >
                           <X className="h-4 w-4" />
                         </Button>
                       )}
@@ -627,11 +648,22 @@ export default function UploadPage() {
           <CardContent className="space-y-3">
             <div className="space-y-1">
               <Label>标题</Label>
-              <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="可选" maxLength={255} />
+              <Input
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="可选"
+                maxLength={255}
+              />
             </div>
             <div className="space-y-1">
               <Label>描述</Label>
-              <Textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="可选" maxLength={2000} rows={2} />
+              <Textarea
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="可选"
+                maxLength={2000}
+                rows={2}
+              />
             </div>
             <div className="space-y-1">
               <div className="flex items-center justify-between gap-2">
@@ -654,7 +686,9 @@ export default function UploadPage() {
               <Select
                 value={categoryId || NO_FOLDER_VALUE}
                 onValueChange={(value) => setCategoryId(value === NO_FOLDER_VALUE ? '' : value)}
-                onOpenChange={(open) => { if (open) void loadCategories(); }}
+                onOpenChange={(open) => {
+                  if (open) void loadCategories();
+                }}
               >
                 <SelectTrigger>
                   <SelectValue placeholder="选择文件夹" />
@@ -671,15 +705,23 @@ export default function UploadPage() {
             </div>
             <div className="space-y-1">
               <Label>来源</Label>
-              <Input value={source} onChange={(e) => setSource(e.target.value)} placeholder="可选" maxLength={255} />
+              <Input
+                value={source}
+                onChange={(e) => setSource(e.target.value)}
+                placeholder="可选"
+                maxLength={255}
+              />
             </div>
             <div className="space-y-1">
               <Label>作者</Label>
-              <Input value={author} onChange={(e) => setAuthor(e.target.value)} placeholder="可选" maxLength={255} />
+              <Input
+                value={author}
+                onChange={(e) => setAuthor(e.target.value)}
+                placeholder="可选"
+                maxLength={255}
+              />
             </div>
-            <p className="text-xs text-muted-foreground">
-              设置将应用于所有上传的文件
-            </p>
+            <p className="text-xs text-muted-foreground">设置将应用于所有上传的文件</p>
           </CardContent>
         </Card>
       </div>
@@ -718,8 +760,12 @@ export default function UploadPage() {
               <Label>上级文件夹</Label>
               <Select
                 value={folderParentId ?? ROOT_FOLDER_VALUE}
-                onValueChange={(value) => setFolderParentId(value === ROOT_FOLDER_VALUE ? null : value)}
-                onOpenChange={(open) => { if (open) void loadCategories(); }}
+                onValueChange={(value) =>
+                  setFolderParentId(value === ROOT_FOLDER_VALUE ? null : value)
+                }
+                onOpenChange={(open) => {
+                  if (open) void loadCategories();
+                }}
               >
                 <SelectTrigger>
                   <SelectValue placeholder="无（作为根文件夹）" />
@@ -736,8 +782,12 @@ export default function UploadPage() {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setFolderDialogOpen(false)}>取消</Button>
-            <Button onClick={handleCreateFolder} disabled={!folderName.trim()}>创建</Button>
+            <Button variant="outline" onClick={() => setFolderDialogOpen(false)}>
+              取消
+            </Button>
+            <Button onClick={handleCreateFolder} disabled={!folderName.trim()}>
+              创建
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

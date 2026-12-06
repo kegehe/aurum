@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-jelly-pad",
+  "name": "微交互 · 果冻块",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Jelly Pad（果冻块）：一块 64×64 的圆角软胶在卡面里左右跳：落地瞬间压到 0.72 高、横向撑到 1.1，空中恢复成 1.09 高。形变锚点放在底边，压扁时只塌上半部分；底边再垫一层 4px 的暗面，弹性才有体积。",
+  "whenToUse": "需要「一块 64×64 的圆角软胶在卡面里左右跳：落地瞬间压到 0.72 高、横向撑到 1…」这类反馈时；触发方式为 continuous，时长 1300ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Jelly Pad",
+    "果冻",
+    "挤压",
+    "摆动"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/jelly-pad.tsx",
+      "target": "components/moments/jelly-pad.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/jelly-pad.css",
+      "target": "components/moments/jelly-pad.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "果冻块",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "1300ms",
+    "easing": "cubic-bezier(0.36,0,0.64,1)",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "一块 64×64 的圆角软胶在卡面里左右跳：落地瞬间压到 0.72 高、横向撑到 1.1，空中恢复成 1.09 高。形变锚点放在底边，压扁时只塌上半部分；底边再垫一层 4px 的暗面，弹性才有体积。",
+    "usage": "用于果冻块这类微反馈；1300ms / cubic-bezier(0.36,0,0.64,1)",
+    "examples": [
+      "<JellyPad />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

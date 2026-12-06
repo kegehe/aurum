@@ -121,6 +121,26 @@ function clearBrokenWebCache() {
   console.log('[dev] 清理了不完整的 Web 缓存（apps/web/.next）');
 }
 
+function readEnvAssignment(filePath, key) {
+  if (!existsSync(filePath)) return undefined;
+  const text = readFileSync(filePath, 'utf8');
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
+    if (!match || match[1] !== key) continue;
+    let value = match[2].trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    return value;
+  }
+  return undefined;
+}
+
 function runPnpm(script) {
   const pnpmExecPath = process.env.npm_execpath;
   const started = Date.now();
@@ -192,6 +212,19 @@ function main() {
       : concurrentlyPkg.bin?.concurrently;
   if (!binEntry) throw new Error('找不到 concurrently 的可执行入口');
   const concurrentlyBin = path.resolve(path.dirname(concurrentlyPkgPath), binEntry);
+  // 这次启动会拉起 3002。旧的 apps/api/.env 可能没有 DESIGN_RENDERER_URL，
+  // 那样 API/Worker 会在本进程截图，渲染服务空转。文件里没写这项时补上默认地址；
+  // 写了空值表示故意走本进程，写了其他地址则保持原样。dotenv 不会覆盖已有环境变量。
+  if (!process.env.DESIGN_RENDERER_URL) {
+    const configured = readEnvAssignment(
+      path.join(repoRoot, 'apps', 'api', '.env'),
+      'DESIGN_RENDERER_URL',
+    );
+    if (configured === undefined) {
+      process.env.DESIGN_RENDERER_URL = 'http://127.0.0.1:3002';
+      console.log('[dev] 未配置 DESIGN_RENDERER_URL，预览与候选夹具截图使用 http://127.0.0.1:3002');
+    }
+  }
   const child = spawn(
     process.execPath,
     [

@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-card-fan",
+  "name": "微交互 · 扇面卡牌",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Card Fan（扇面卡牌）：五张卡片以中心为轴摊开 13°/6.5°/0°，并沿弧线做 3px 级差下沉。亮度从左到右逐张变亮（0.44→1），最前那张才是白的；少了这个梯度，五张卡会糊成一块。",
+  "whenToUse": "需要「五张卡片以中心为轴摊开 13°/6.5°/0°，并沿弧线做 3px 级差下沉」这类反馈时；触发方式为 continuous，时长 1200ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Card Fan",
+    "卡片",
+    "扇形",
+    "堆叠"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/card-fan.tsx",
+      "target": "components/moments/card-fan.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/card-fan.css",
+      "target": "components/moments/card-fan.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "扇面卡牌",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "1200ms",
+    "easing": "cubic-bezier(0.34,1.4,0.64,1)",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "五张卡片以中心为轴摊开 13°/6.5°/0°，并沿弧线做 3px 级差下沉。亮度从左到右逐张变亮（0.44→1），最前那张才是白的；少了这个梯度，五张卡会糊成一块。",
+    "usage": "用于扇面卡牌这类微反馈；1200ms / cubic-bezier(0.34,1.4,0.64,1)",
+    "examples": [
+      "<CardFan />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

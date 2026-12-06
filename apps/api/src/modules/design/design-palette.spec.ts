@@ -83,7 +83,10 @@ describe('extractDesignPalette', () => {
 
   it('资产包不扫描声明文本', () => {
     const palette = extractDesignPalette(
-      { description: '按钮用 #1f6feb', variants: { default: { declarations: { color: '#112233' } } } },
+      {
+        description: '按钮用 #1f6feb',
+        variants: { default: { declarations: { color: '#112233' } } },
+      },
       { scanReferences: false },
     );
     expect(palette.colors).toEqual([]);

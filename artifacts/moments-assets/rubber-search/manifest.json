@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-rubber-search",
+  "name": "微交互 · 橡皮搜索",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Rubber Search（橡皮搜索）：圆形搜索按钮被拉开成输入框：宽度先冲过 100% 再收 2px。图标在这过程中向左滑到内边距位置，全程不动的话会浮在文字上。",
+  "whenToUse": "需要「圆形搜索按钮被拉开成输入框：宽度先冲过 100% 再收 2px」这类反馈时；触发方式为 continuous，时长 900ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Rubber Search",
+    "搜索",
+    "拉伸",
+    "输入框"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/rubber-search.tsx",
+      "target": "components/moments/rubber-search.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/rubber-search.css",
+      "target": "components/moments/rubber-search.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "橡皮搜索",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "900ms",
+    "easing": "cubic-bezier(0.34,1.4,0.64,1)",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "圆形搜索按钮被拉开成输入框：宽度先冲过 100% 再收 2px。图标在这过程中向左滑到内边距位置，全程不动的话会浮在文字上。",
+    "usage": "用于橡皮搜索这类微反馈；900ms / cubic-bezier(0.34,1.4,0.64,1)",
+    "examples": [
+      "<RubberSearch />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

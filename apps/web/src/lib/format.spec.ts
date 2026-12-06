@@ -35,6 +35,13 @@ describe('formatBytes', () => {
     expect(result).toContain('PB');
     expect(result).not.toContain('undefined');
   });
+
+  it('单位边界不受 Math.log 浮点误差影响', () => {
+    // 旧实现用 Math.log 选单位，1024^5 - 1 会跳到 PB 档显示 "1.0 PB"
+    expect(formatBytes(1024 ** 5 - 1)).toBe('1024 TB');
+    expect(formatBytes(1024 ** 5)).toBe('1.0 PB');
+    expect(formatBytes(1024 ** 4 - 1)).toBe('1024 GB');
+  });
 });
 
 describe('formatByteString', () => {
@@ -53,9 +60,22 @@ describe('formatByteString', () => {
     expect(formatByteString('512')).toBe('512 B');
   });
 
-  it('进位正确：小数四舍五入到整后不再带 .0', () => {
-    // 1997 / 1024 = 1.950... → 四舍五入为 2，进位后走整数字符串
-    expect(formatByteString('1997')).toBe('2 KB');
+  it('进位正确：小数四舍五入后保留一位小数', () => {
+    // 1997 / 1024 = 1.950... → 四舍五入为 2.0，与 formatBytes 的 toFixed(1) 一致
+    expect(formatByteString('1997')).toBe('2.0 KB');
+    expect(formatBytes(1997)).toBe('2.0 KB');
+  });
+
+  it('整数部分 ≥ 10 时小数四舍五入而不是截断', () => {
+    // 16252928 B = 15.5 MB：旧实现直接丢掉小数显示 "15 MB"，与上传页的 "16 MB" 不一致
+    expect(formatByteString('16252928')).toBe('16 MB');
+    expect(formatBytes(16252928)).toBe('16 MB');
+    // 10.5 MB = 11010048 B，恰好 .5，同样进位
+    expect(formatByteString('11010048')).toBe('11 MB');
+    expect(formatBytes(11010048)).toBe('11 MB');
+    // 10.4 MB 向下舍入
+    expect(formatByteString('10905190')).toBe('10 MB');
+    expect(formatBytes(10905190)).toBe('10 MB');
   });
 
   it('大数不丢精度（这是引入 BigInt 的原因）', () => {
@@ -64,6 +84,15 @@ describe('formatByteString', () => {
     const ninePb = (BigInt(1024) ** BigInt(5) * BigInt(9)).toString();
     expect(Number(ninePb) > Number.MAX_SAFE_INTEGER).toBe(true);
     expect(formatByteString(ninePb)).toBe('9.0 PB');
+
+    // 注意：9 * 2^50 恰好能被 double 精确表示，上面的断言无法区分 Number 实现。
+    // 下面两个值在 Number 路径会因舍入给出不同结果，才真正守住 BigInt 路径：
+    // 10 PB - 1 B = 10 * 2^50 - 1，Number 会舍入成 10 * 2^50 → Number 实现得到 "10 PB"
+    expect(formatByteString('11258999068426239')).toBe('10.0 PB');
+    expect(formatBytes(Number('11258999068426239'))).toBe('10 PB');
+    // 10.5 PB - 1 B，Number 会舍入成恰好 10.5 PB → Number 实现进位成 "11 PB"
+    expect(formatByteString('11821949021847551')).toBe('10 PB');
+    expect(formatBytes(Number('11821949021847551'))).toBe('11 PB');
   });
 
   it('单位表最大到 PB，超出后以更大的 PB 数值表示', () => {
@@ -73,14 +102,28 @@ describe('formatByteString', () => {
   });
 
   it('与 formatBytes 在 1 KB 以上结论一致', () => {
-    for (const bytes of [0, 1023, 1024, 1536, 10 * 1024, 1024 ** 3, 5 * 1024 ** 4]) {
+    for (const bytes of [
+      0,
+      1023,
+      1024,
+      1536,
+      1997,
+      10 * 1024,
+      16252928, // 15.5 MB，覆盖 ≥10 且小数需进位的分支
+      11010048, // 10.5 MB，恰好 .5 的进位
+      1024 ** 3,
+      1024 ** 4 - 1, // 单位边界下方 1 字节
+      1024 ** 5 - 1,
+      1024 ** 5,
+      5 * 1024 ** 4,
+    ]) {
       expect(formatByteString(String(bytes))).toBe(formatBytes(bytes));
     }
   });
 
   // 记录一处真实的（纯外观的）差异：format ByteString 对个位数字节输出 "1 B"，
-  // 而 formatBytes 走 toFixed(1) 输出 "1.0 B"。format.ts 的注释称"与 formatBytes
-  // 行为一致"，实际仅在 1–9 字节这个区间不成立。这里锁住现状，避免无意中改变展示。
+  // 而 formatBytes 走 toFixed(1) 输出 "1.0 B"。format.ts 的注释称"取整规则一致"，
+  // 实际仅在 1–9 字节这个区间不成立。这里锁住现状，避免无意中改变展示。
   it('个位数字节与 formatBytes 的已知差异', () => {
     expect(formatByteString('1')).toBe('1 B');
     expect(formatBytes(1)).toBe('1.0 B');

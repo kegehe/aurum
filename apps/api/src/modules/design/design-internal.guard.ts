@@ -10,12 +10,10 @@ import { timingSafeEqual } from 'node:crypto';
 @Injectable()
 export class DesignInternalGuard implements CanActivate {
   canActivate(context: ExecutionContext): boolean {
-    const request = context
-      .switchToHttp()
-      .getRequest<{
-        originalUrl?: string;
-        headers: Record<string, string | string[] | undefined>;
-      }>();
+    const request = context.switchToHttp().getRequest<{
+      originalUrl?: string;
+      headers: Record<string, string | string[] | undefined>;
+    }>();
     const path = (request.originalUrl || '').split('?')[0];
     if (/\/api\/design\/(?:published(?:\/|$)|mcp$|ai-tools$)/.test(path)) return true;
 

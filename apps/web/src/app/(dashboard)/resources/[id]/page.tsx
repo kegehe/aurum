@@ -1134,7 +1134,9 @@ export default function ResourceDetailPage() {
   const handleSave = async () => {
     try {
       await updateResource(id, {
-        title: editTitle || undefined,
+        // 必须原样提交 trim 后的字符串。空串表示清除自定义标题；
+        // 写成 `|| undefined` 会被后端当成「不修改」，刷新后旧标题仍在。
+        title: editTitle.trim(),
         description: editDescription || null,
         source: editSource || null,
         author: editAuthor || null,
@@ -1701,9 +1703,13 @@ export default function ResourceDetailPage() {
                 <span>{formatDateTime(resource.updatedAt)}</span>
               </div>
               {resource.isDuplicate && resource.duplicateOf && (
-                <div className="rounded-md bg-warning/10 p-2 text-xs text-warning">
-                  此文件可能与 "{resource.duplicateOf.title}" 重复
-                </div>
+                <Link
+                  href={`/resources/${resource.duplicateOf.id}${contextQuery ? `?${contextQuery}` : ''}`}
+                  className="block rounded-md bg-warning/10 p-2 text-xs text-warning hover:underline"
+                  title="查看原资源"
+                >
+                  {`此文件可能与 "${resource.duplicateOf.title || resource.duplicateOf.originalFilename}" 重复，点击查看原资源`}
+                </Link>
               )}
             </CardContent>
           </Card>
@@ -1860,7 +1866,11 @@ export default function ResourceDetailPage() {
                 value={editTitle}
                 onChange={(e) => setEditTitle(e.target.value)}
                 maxLength={255}
+                placeholder="留空则显示文件名"
               />
+              <p className="text-xs text-muted-foreground">
+                留空保存后，列表和详情会显示原始文件名。
+              </p>
             </div>
             <div className="space-y-1">
               <Label>描述</Label>

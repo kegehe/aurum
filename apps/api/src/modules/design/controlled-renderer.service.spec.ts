@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { generateStorageKey } from '../storage/storage-key.util';
@@ -15,9 +16,13 @@ function createStorage(writes?: Map<string, Buffer>) {
   return {
     generateKey: (role: string, hash: string, variant?: string, extension?: string) =>
       generateStorageKey(role, hash, variant, extension),
+    exists: async (key: string) => writes?.has(key) ?? false,
     put: async (key: string, value: Buffer) => {
       writes?.set(key, value);
       return key;
+    },
+    delete: async (key: string) => {
+      writes?.delete(key);
     },
   } as never;
 }
@@ -91,6 +96,139 @@ function animationContent(transform: string): JsonRecord {
 }
 
 describe('ControlledRendererService', () => {
+  it('sends fixture screenshots to the renderer instead of launching a local browser', async () => {
+    const candidate = await sharp({
+      create: { width: 8, height: 8, channels: 3, background: '#b42318' },
+    })
+      .png()
+      .toBuffer();
+    const base = await sharp({
+      create: { width: 8, height: 8, channels: 3, background: '#1769aa' },
+    })
+      .png()
+      .toBuffer();
+    const calls: Array<Array<{ html: string; viewport: string }>> = [];
+    const remote = {
+      enabled: true,
+      screenshotBatch: async (shots: Array<{ html: string; viewport: string }>) => {
+        calls.push(shots);
+        return {
+          browserVersion: '134.0.6998.35',
+          images: shots.map((_, index) => (index % 2 === 0 ? candidate : base)),
+        };
+      },
+    };
+    const writes = new Map<string, Buffer>();
+    const renderer = new ControlledRendererService(createStorage(writes), remote as never);
+    const result = await renderer.render(
+      { kind: 'theme', content: THEME, baseContent: THEME },
+      'remote-candidate',
+    );
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.map((shot) => shot.viewport)).toEqual([
+      'desktop',
+      'desktop',
+      'tablet',
+      'tablet',
+      'mobile',
+      'mobile',
+    ]);
+    expect(calls[0]?.every((shot) => shot.html.includes('<!doctype html>'))).toBe(true);
+    expect(result.browserVersion).toBe('134.0.6998.35');
+    expect(result.outputs).toHaveLength(3);
+    expect(result.outputs.every((item) => item.changedPixels > 0)).toBe(true);
+    expect(writes.size).toBe(6);
+  });
+
+  it('rolls back the files it wrote when a later put fails', async () => {
+    // 用远端替身，避免真开浏览器；只关心写盘与回滚的次序
+    const image = await sharp({
+      create: { width: 8, height: 8, channels: 3, background: '#1769aa' },
+    })
+      .png()
+      .toBuffer();
+    const remote = {
+      enabled: true,
+      screenshotBatch: async (shots: Array<unknown>) => ({
+        browserVersion: '134.0.6998.35',
+        images: shots.map(() => image),
+      }),
+    };
+    const writes = new Map<string, Buffer>();
+    let puts = 0;
+    const storage = {
+      generateKey: (role: string, hash: string, variant?: string, extension?: string) =>
+        generateStorageKey(role, hash, variant, extension),
+      exists: async (key: string) => writes.has(key),
+      put: async (key: string, value: Buffer) => {
+        puts += 1;
+        if (puts === 3) throw new Error('disk full');
+        writes.set(key, value);
+        return key;
+      },
+      delete: async (key: string) => {
+        writes.delete(key);
+      },
+    };
+    const renderer = new ControlledRendererService(storage as never, remote as never);
+
+    await expect(
+      renderer.render({ kind: 'theme', content: THEME, baseContent: THEME }, 'rollback-candidate'),
+    ).rejects.toThrow('disk full');
+
+    // 前两次写入还没有任何数据库行指向它们，必须回滚干净
+    expect(writes.size).toBe(0);
+  });
+
+  it('keeps pre-existing objects when a later put fails', async () => {
+    // 内容寻址的 key 可能正被上一次成功渲染引用：写之前就存在，回滚时不能删
+    const image = await sharp({
+      create: { width: 8, height: 8, channels: 3, background: '#b42318' },
+    })
+      .png()
+      .toBuffer();
+    const remote = {
+      enabled: true,
+      screenshotBatch: async (shots: Array<unknown>) => ({
+        browserVersion: '134.0.6998.35',
+        images: shots.map(() => image),
+      }),
+    };
+    const existingKey = generateStorageKey(
+      'design-preview',
+      createHash('sha256').update(image).digest('hex'),
+      'rollback-existing-desktop',
+      'png',
+    );
+    const writes = new Map<string, Buffer>([[existingKey, image]]);
+    let puts = 0;
+    const storage = {
+      generateKey: (role: string, hash: string, variant?: string, extension?: string) =>
+        generateStorageKey(role, hash, variant, extension),
+      exists: async (key: string) => writes.has(key),
+      put: async (key: string, value: Buffer) => {
+        puts += 1;
+        // 前两次写入已覆盖旧快照 key（同一个 key），第三次才失败
+        if (puts === 3) throw new Error('disk full');
+        writes.set(key, value);
+        return key;
+      },
+      delete: async (key: string) => {
+        writes.delete(key);
+      },
+    };
+    const renderer = new ControlledRendererService(storage as never, remote as never);
+
+    await expect(
+      renderer.render({ kind: 'theme', content: THEME, baseContent: THEME }, 'rollback-existing'),
+    ).rejects.toThrow('disk full');
+
+    // 旧 key 在本次调用前就存在，仍可能被引用；只有新写入的 diff 被回滚
+    expect(writes.has(existingKey)).toBe(true);
+    expect(writes.size).toBe(1);
+  });
+
   it('renders deterministic PNG snapshots and visual diffs without external resources', async () => {
     const writes = new Map<string, Buffer>();
     const renderer = new ControlledRendererService(createStorage(writes));
@@ -213,9 +351,7 @@ describe('ControlledRendererService', () => {
       ([key]) => key.startsWith('design-previews/') && key.endsWith('-desktop.png'),
     );
     expect(preview).toBeDefined();
-    const { data, info } = await sharp(preview![1])
-      .raw()
-      .toBuffer({ resolveWithObject: true });
+    const { data, info } = await sharp(preview![1]).raw().toBuffer({ resolveWithObject: true });
     let sawRed = false;
     for (let index = 0; index + 2 < data.length; index += info.channels) {
       if (data[index] > 160 && data[index + 1] < 90 && data[index + 2] < 90) {

@@ -31,6 +31,7 @@ import { PreviewSnapshotJobService } from './preview/preview-snapshot-job.servic
 import { DesignAssetSnapshotService } from './design-asset-snapshot.service';
 import {
   PreviewCompileService,
+  type PreviewCompileResult,
   type PreviewFile,
   type PreviewManifest,
 } from './preview/preview-compiler.service';
@@ -41,6 +42,49 @@ export type AssetExportFormat = 'json' | 'react' | 'css' | 'html' | 'registry' |
 /** 版本历史只展示最近 N 个；列表不再是无限增长的整表读回 */
 const VERSION_LIST_LIMIT = 100;
 
+const COVER_STATUSES = new Set(['pending', 'running', 'succeeded', 'failed']);
+
+function asCoverStatus(
+  value: string | undefined,
+): 'pending' | 'running' | 'succeeded' | 'failed' | null {
+  return value && COVER_STATUSES.has(value)
+    ? (value as 'pending' | 'running' | 'succeeded' | 'failed')
+    : null;
+}
+
+/**
+ * 列表卡片据此决定是否挂实时预览。
+ *
+ * 动效资产一定为 true；组件的 manifest 声明了非空 motion 也算——库里那批
+ * micro-interaction 组件都是 kind=component + motion，静态封面看不出效果。
+ */
+function isAnimatedAsset(kind: string, format: string, manifest: PreviewManifest | null): boolean {
+  // 旧格式没有实时预览接口，标成动效只会让每张卡白请求一次再失败
+  if (format !== 'package' && format !== 'token') return false;
+  if (kind === 'animation') return true;
+  const motion = manifest?.motion;
+  return !!motion && typeof motion === 'object' && Object.keys(motion).length > 0;
+}
+
+/** 预览编译产物。卡片逐个请求预览，不缓存会让同一次翻页重复编译几十次。 */
+export type CachedAssetPreview = PreviewCompileResult & { fragment?: string };
+
+/** 预览缓存同时按条数和字节数兜底；大资产输出可以到 1MB 以上 */
+const PREVIEW_CACHE_MAX = 64;
+const PREVIEW_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+/** 单份超过 2MB 不缓存：避免一个超大预览把整个缓存挤空 */
+const PREVIEW_CACHE_ENTRY_MAX_BYTES = 2 * 1024 * 1024;
+const PREVIEW_CACHE_TTL_MS = 15 * 60 * 1000;
+
+function previewBytes(value: CachedAssetPreview): number {
+  return (
+    Buffer.byteLength(value.html) +
+    Buffer.byteLength(value.css) +
+    Buffer.byteLength(value.js) +
+    (value.fragment ? Buffer.byteLength(value.fragment) : 0)
+  );
+}
+
 export interface AssetListQuery {
   kind?: string;
   subtype?: string;
@@ -48,6 +92,8 @@ export interface AssetListQuery {
   q?: string;
   status?: string;
   favorite?: string;
+  /** 'true' = 动效资产（kind=animation 或微交互组件） */
+  animated?: string;
   sort?: string;
   cursor?: string;
   limit?: string;
@@ -79,6 +125,8 @@ export interface AssetDetailDto {
   palette: string[];
   states: string[];
   tokens: string[];
+  /** 有可播放的动态效果：动效资产，或 manifest 声明了 motion 的组件 */
+  animated: boolean;
   version: {
     id: string;
     versionNumber: number;
@@ -109,6 +157,8 @@ export interface AssetSummaryDto {
   palette: string[];
   states: string[];
   tokens: string[];
+  /** 有可播放的动态效果：动效资产，或 manifest 声明了 motion 的组件 */
+  animated: boolean;
   version: {
     id: string;
     versionNumber: number;
@@ -119,6 +169,20 @@ export interface AssetSummaryDto {
 
 @Injectable()
 export class DesignAssetService {
+  /**
+   * 预览编译结果缓存：键是「资产 id + 版本 id」，版本一换键就变。
+   * 一个卡片页最多 24 个资产，不缓存时每次进入列表都要把每个资产重新
+   * 走一遍 esbuild + Tailwind。条数 64 / 字节 32MB，任一上限先到就淘汰。
+   */
+  private readonly previewCache = new Map<
+    string,
+    { value: CachedAssetPreview; at: number; bytes: number }
+  >();
+  private previewCacheBytes = 0;
+
+  /** 同一版本正在编译的请求，卡片和详情面板同时打开时共用一次编译 */
+  private readonly previewInflight = new Map<string, Promise<CachedAssetPreview>>();
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly preview: PreviewCompileService,
@@ -161,70 +225,67 @@ export class DesignAssetService {
     let document;
     try {
       document = await this.prisma.$transaction(async (tx) => {
-      const created = await tx.designDocument.create({
-        data: {
-          slug: manifest.slug,
-          name: manifest.name,
-          kind: manifest.kind,
-          format: 'package',
-          subtype: manifest.subtype,
-          description: manifest.description,
-          whenToUse: manifest.whenToUse,
-          source: manifest.source ?? 'manual',
-          status: 'draft',
-        },
-      });
-
-      const version = await tx.designVersion.create({
-        data: {
-          documentId: created.id,
-          versionNumber: 1,
-          format: 'package',
-          content: canonicalJson(manifest),
-          contentHash: hash,
-          summary: '初始版本',
-          changeKind: 'create',
-          publishedAt: publish ? new Date() : null,
-        },
-      });
-      await this.jobs.enqueue(tx, version.id);
-
-      await tx.designAssetFile.createMany({
-        data: files.map((file) => ({
-          versionId: version.id,
-          path: file.path,
-          target: file.target ?? null,
-          type: file.type ?? this.inferType(file.path),
-          language: file.language ?? this.inferLanguage(file.path),
-          content: file.content,
-        })),
-      });
-
-      for (const tag of tags) {
-        const saved = await tx.designAssetTag.upsert({
-          where: { slug: tag.slug },
-          update: {},
-          create: { name: tag.name, slug: tag.slug },
+        const created = await tx.designDocument.create({
+          data: {
+            slug: manifest.slug,
+            name: manifest.name,
+            kind: manifest.kind,
+            format: 'package',
+            subtype: manifest.subtype,
+            description: manifest.description,
+            whenToUse: manifest.whenToUse,
+            source: manifest.source ?? 'manual',
+            status: 'draft',
+          },
         });
-        await tx.designAssetTagLink.create({
-          data: { documentId: created.id, tagId: saved.id },
-        });
-      }
 
-      return tx.designDocument.update({
-        where: { id: created.id },
-        data: {
-          // 未发布版本不能成为“当前发布版”，否则 get/导出会拿到草稿。
-          ...(publish ? { currentPublishedVersionId: version.id } : {}),
-          status: publish ? 'published' : 'draft',
-        },
-      });
+        const version = await tx.designVersion.create({
+          data: {
+            documentId: created.id,
+            versionNumber: 1,
+            format: 'package',
+            content: canonicalJson(manifest),
+            contentHash: hash,
+            summary: '初始版本',
+            changeKind: 'create',
+            publishedAt: publish ? new Date() : null,
+          },
+        });
+        await this.jobs.enqueue(tx, version.id);
+
+        await tx.designAssetFile.createMany({
+          data: files.map((file) => ({
+            versionId: version.id,
+            path: file.path,
+            target: file.target ?? null,
+            type: file.type ?? this.inferType(file.path),
+            language: file.language ?? this.inferLanguage(file.path),
+            content: file.content,
+          })),
+        });
+
+        for (const tag of tags) {
+          const saved = await tx.designAssetTag.upsert({
+            where: { slug: tag.slug },
+            update: {},
+            create: { name: tag.name, slug: tag.slug },
+          });
+          await tx.designAssetTagLink.create({
+            data: { documentId: created.id, tagId: saved.id },
+          });
+        }
+
+        return tx.designDocument.update({
+          where: { id: created.id },
+          data: {
+            // 未发布版本不能成为“当前发布版”，否则 get/导出会拿到草稿。
+            ...(publish ? { currentPublishedVersionId: version.id } : {}),
+            status: publish ? 'published' : 'draft',
+          },
+        });
       });
     } catch (error) {
-      if (
-        error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === 'P2002'
-      ) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         throw new ConflictException(`资产 slug 或标签冲突：${manifest.slug}`);
       }
       throw error;
@@ -254,6 +315,17 @@ export class DesignAssetService {
               { slug: { contains: query.q } },
               { description: { contains: query.q } },
               { tags: { some: { tag: { name: { contains: query.q } } } } },
+            ],
+          }
+        : {}),
+      // 动效 tab：数据库里目前所有会动的资产都是 component + micro-interaction，
+      // 只按 kind=animation 过滤会得到空列表。
+      ...(query.animated === 'true'
+        ? {
+            AND: [
+              {
+                OR: [{ kind: 'animation' }, { kind: 'component', subtype: 'micro-interaction' }],
+              },
             ],
           }
         : {}),
@@ -314,7 +386,94 @@ export class DesignAssetService {
             : undefined,
         ),
       ),
-      nextCursor: documents.length === take ? documents[documents.length - 1]?.id ?? null : null,
+      nextCursor: documents.length === take ? (documents[documents.length - 1]?.id ?? null) : null,
+    };
+  }
+
+  /**
+   * 只读已发布版本的封面是否就绪。
+   *
+   * 资产库轮询用它，而不是把已加载分页再走一遍 list()：list() 会解析色板并回表查依赖。
+   */
+  async coverStatuses(ids: unknown) {
+    // 重复的 ids= 超过 qs 的 arrayLimit（20）会变成对象而不是数组。
+    // 调用方用逗号拼成一个参数；这里同时接受数组和那种对象，避免静默查空。
+    const rawList = Array.isArray(ids)
+      ? ids
+      : typeof ids === 'string'
+        ? [ids]
+        : ids && typeof ids === 'object'
+          ? Object.values(ids as Record<string, unknown>)
+          : [];
+    const unique: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of rawList) {
+      if (typeof raw !== 'string') continue;
+      for (const part of raw.split(',')) {
+        const id = part.trim();
+        if (!id || id.length > 64 || seen.has(id)) continue;
+        seen.add(id);
+        unique.push(id);
+      }
+    }
+    if (unique.length > 100) {
+      throw new BadRequestException('一次最多查询 100 个封面状态');
+    }
+    if (unique.length === 0) return { items: [] };
+
+    const documents = await this.prisma.designDocument.findMany({
+      where: { id: { in: unique } },
+      select: {
+        id: true,
+        currentPublishedVersion: {
+          select: {
+            previewSnapshots: {
+              where: { viewport: 'desktop', state: 'default', kind: 'full' },
+              select: { id: true },
+              take: 1,
+            },
+            previewSnapshotJobs: {
+              orderBy: { createdAt: 'desc' },
+              take: 1,
+              select: { status: true, error: true },
+            },
+          },
+        },
+        // 与 get()/getCover() 一致：从未发布过的文档用最新版本作为 HEAD
+        versions: {
+          orderBy: { versionNumber: 'desc' },
+          take: 1,
+          select: {
+            previewSnapshots: {
+              where: { viewport: 'desktop', state: 'default', kind: 'full' },
+              select: { id: true },
+              take: 1,
+            },
+            previewSnapshotJobs: {
+              orderBy: { createdAt: 'desc' },
+              take: 1,
+              select: { status: true, error: true },
+            },
+          },
+        },
+      },
+    });
+    const byId = new Map(documents.map((document) => [document.id, document]));
+    return {
+      items: unique.flatMap((id) => {
+        const document = byId.get(id);
+        if (!document) return [];
+        const version = document.currentPublishedVersion ?? document.versions[0];
+        const job = version?.previewSnapshotJobs[0];
+        return [
+          {
+            id,
+            hasCover: (version?.previewSnapshots.length ?? 0) > 0,
+            coverStatus: asCoverStatus(job?.status),
+            coverError: job?.error ?? null,
+          },
+        ];
+      }),
     };
   }
 
@@ -360,10 +519,8 @@ export class DesignAssetService {
     if (!document) throw new NotFoundException(`设计资产 ${idOrSlug} 不存在`);
     const version = document.currentPublishedVersion ?? document.versions[0];
     if (!version) throw new NotFoundException(`设计资产 ${idOrSlug} 还没有版本`);
-    const manifest =
-      document.format === 'package' ? this.parseManifest(version.content) : null;
-    const content =
-      document.format === 'package' ? null : this.tryParseJson(version.content);
+    const manifest = document.format === 'package' ? this.parseManifest(version.content) : null;
+    const content = document.format === 'package' ? null : this.tryParseJson(version.content);
     const extracted = await this.paletteFor(version.content, document.format);
     return {
       id: document.id,
@@ -378,17 +535,12 @@ export class DesignAssetService {
       favorite: document.favorite,
       tags: document.tags.map((link) => link.tag.name),
       hasCover: (version.previewSnapshots?.length ?? 0) > 0,
-      coverStatus:
-        (version.previewSnapshotJobs?.[0]?.status as
-          | 'pending'
-          | 'running'
-          | 'succeeded'
-          | 'failed'
-          | undefined) ?? null,
+      coverStatus: asCoverStatus(version.previewSnapshotJobs?.[0]?.status),
       coverError: version.previewSnapshotJobs?.[0]?.error ?? null,
       palette: extracted.colors,
       states: manifest?.states ?? [],
       tokens: manifest?.tokens?.length ? manifest.tokens : extracted.tokens,
+      animated: isAnimatedAsset(document.kind, document.format, manifest),
       version: {
         id: version.id,
         versionNumber: version.versionNumber,
@@ -517,10 +669,7 @@ export class DesignAssetService {
         }
       });
     } catch (error) {
-      if (
-        error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === 'P2002'
-      ) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         throw new ConflictException('版本号冲突，请刷新后重试');
       }
       throw error;
@@ -529,11 +678,7 @@ export class DesignAssetService {
     return this.get(asset.id);
   }
 
-  async generateTokenPatch(
-    idOrSlug: string,
-    content: Record<string, unknown>,
-    request: string,
-  ) {
+  async generateTokenPatch(idOrSlug: string, content: Record<string, unknown>, request: string) {
     const asset = await this.get(idOrSlug);
     if (asset.format !== 'token') {
       throw new BadRequestException('只有 Token 资产支持 AI 修改');
@@ -549,10 +694,7 @@ export class DesignAssetService {
     };
   }
 
-  async checkTokenContrast(
-    idOrSlug: string,
-    content: Record<string, unknown>,
-  ) {
+  async checkTokenContrast(idOrSlug: string, content: Record<string, unknown>) {
     const asset = await this.get(idOrSlug);
     if (asset.format !== 'token') {
       throw new BadRequestException('只有 Token 资产支持对比度检查');
@@ -616,10 +758,7 @@ export class DesignAssetService {
     };
   }
 
-  async rebuildTokenDependents(
-    idOrSlug: string,
-    documentIds?: string[],
-  ) {
+  async rebuildTokenDependents(idOrSlug: string, documentIds?: string[]) {
     const token = await this.get(idOrSlug);
     if (token.format !== 'token' || !token.version) {
       throw new BadRequestException('只有 Token 资产支持依赖重建');
@@ -648,7 +787,12 @@ export class DesignAssetService {
     for (const document of documents) {
       const version = document.currentPublishedVersion;
       if (!version) {
-        results.push({ documentId: document.id, slug: document.slug, status: 'skipped', error: '没有正式版本' });
+        results.push({
+          documentId: document.id,
+          slug: document.slug,
+          status: 'skipped',
+          error: '没有正式版本',
+        });
         continue;
       }
       let content: Record<string, unknown>;
@@ -668,16 +812,31 @@ export class DesignAssetService {
         (item: { documentId: string; versionId: string }) => item.documentId === token.id,
       );
       if (index < 0) {
-        results.push({ documentId: document.id, slug: document.slug, status: 'skipped', error: '不依赖该 Token' });
+        results.push({
+          documentId: document.id,
+          slug: document.slug,
+          status: 'skipped',
+          error: '不依赖该 Token',
+        });
         continue;
       }
       if (dependencies[index].versionId === token.version.id) {
-        results.push({ documentId: document.id, slug: document.slug, status: 'skipped', error: '已使用当前 Token 版本' });
+        results.push({
+          documentId: document.id,
+          slug: document.slug,
+          status: 'skipped',
+          error: '已使用当前 Token 版本',
+        });
         continue;
       }
       const rawDependencies = content.dependencies;
       if (!Array.isArray(rawDependencies)) {
-        results.push({ documentId: document.id, slug: document.slug, status: 'skipped', error: 'dependencies 结构无法更新' });
+        results.push({
+          documentId: document.id,
+          slug: document.slug,
+          status: 'skipped',
+          error: 'dependencies 结构无法更新',
+        });
         continue;
       }
       const nextContent = {
@@ -784,10 +943,7 @@ export class DesignAssetService {
         });
       });
     } catch (error) {
-      if (
-        error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === 'P2002'
-      ) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         throw new ConflictException('Token 版本号冲突，请刷新后重试');
       }
       throw error;
@@ -921,7 +1077,49 @@ export class DesignAssetService {
   }
 
   async previewAsset(idOrSlug: string) {
+    // 先用轻量查询确认版本，命中缓存时不必再拉整份详情（文件/色板/依赖）
+    const head = await this.resolvePreviewHead(idOrSlug);
+    if (head) {
+      const cached = this.readPreviewCache(head.key);
+      if (cached) return cached;
+      const pending = this.previewInflight.get(head.key);
+      if (pending) return pending;
+    }
     const asset = await this.get(idOrSlug);
+    return this.previewAssetFrom(asset);
+  }
+
+  private async resolvePreviewHead(idOrSlug: string): Promise<{ key: string } | null> {
+    const document = await this.prisma.designDocument.findFirst({
+      where: { OR: [{ id: idOrSlug }, { slug: idOrSlug }] },
+      select: {
+        id: true,
+        currentPublishedVersionId: true,
+        versions: { orderBy: { versionNumber: 'desc' }, take: 1, select: { id: true } },
+      },
+    });
+    if (!document) return null;
+    const versionId = document.currentPublishedVersionId ?? document.versions[0]?.id ?? null;
+    return { key: `${document.id}:${versionId ?? 'noversion'}` };
+  }
+
+  private async previewAssetFrom(asset: AssetDetailDto) {
+    const cacheKey = `${asset.id}:${asset.version?.id ?? 'noversion'}`;
+    const cached = this.readPreviewCache(cacheKey);
+    if (cached) return cached;
+
+    // 卡片预览和详情面板可能同时请求同一版本；合并成一次编译，避免白烧 CPU
+    const pending = this.previewInflight.get(cacheKey);
+    if (pending) return pending;
+
+    const request = this.compilePreview(asset)
+      .then((result) => this.writePreviewCache(cacheKey, result))
+      .finally(() => this.previewInflight.delete(cacheKey));
+    this.previewInflight.set(cacheKey, request);
+    return request;
+  }
+
+  private async compilePreview(asset: AssetDetailDto): Promise<CachedAssetPreview> {
     if (asset.format === 'package' && asset.manifest) {
       return this.preview.compile({
         manifest: asset.manifest,
@@ -943,6 +1141,42 @@ export class DesignAssetService {
       };
     }
     throw new BadRequestException('这个资产没有可渲染的预览');
+  }
+
+  private readPreviewCache(key: string): CachedAssetPreview | null {
+    const entry = this.previewCache.get(key);
+    if (!entry) return null;
+    if (Date.now() - entry.at > PREVIEW_CACHE_TTL_MS) {
+      this.previewCacheBytes -= entry.bytes;
+      this.previewCache.delete(key);
+      return null;
+    }
+    // 命中后挪到末尾，Map 的迭代顺序就是 LRU 顺序
+    this.previewCache.delete(key);
+    this.previewCache.set(key, entry);
+    return entry.value;
+  }
+
+  private writePreviewCache(key: string, value: CachedAssetPreview): CachedAssetPreview {
+    const bytes = previewBytes(value);
+    // 超大预览不缓存：缓存是为了加速列表，不值得用一份吃掉大半个预算
+    if (bytes > PREVIEW_CACHE_ENTRY_MAX_BYTES) return value;
+    const existing = this.previewCache.get(key);
+    if (existing) this.previewCacheBytes -= existing.bytes;
+    this.previewCache.delete(key);
+    this.previewCache.set(key, { value, at: Date.now(), bytes });
+    this.previewCacheBytes += bytes;
+    while (
+      this.previewCache.size > PREVIEW_CACHE_MAX ||
+      this.previewCacheBytes > PREVIEW_CACHE_MAX_BYTES
+    ) {
+      const oldest = this.previewCache.keys().next().value;
+      if (oldest === undefined) break;
+      const entry = this.previewCache.get(oldest);
+      if (entry) this.previewCacheBytes -= entry.bytes;
+      this.previewCache.delete(oldest);
+    }
+    return value;
   }
 
   async getCover(idOrSlug: string) {
@@ -1045,7 +1279,8 @@ export class DesignAssetService {
     if (format === 'ai') {
       return { format, markdown: this.toAiMarkdown(asset) };
     }
-    const compiled = await this.previewAsset(idOrSlug);
+    // asset 已经在上面 get() 过；直接复用它，避免 previewAsset 再拉一遍详情
+    const compiled = await this.previewAssetFrom(asset);
     if (format === 'css') return { format, css: compiled.css, classes: compiled.classes };
     if (format === 'html') return { format, html: compiled.html };
     throw new BadRequestException(`不支持的导出格式：${format}`);
@@ -1137,17 +1372,14 @@ export class DesignAssetService {
       favorite: document.favorite,
       tags: document.tags.map((link) => link.tag.name),
       hasCover: (document.currentPublishedVersion?.previewSnapshots?.length ?? 0) > 0,
-      coverStatus:
-        (document.currentPublishedVersion?.previewSnapshotJobs?.[0]?.status as
-          | 'pending'
-          | 'running'
-          | 'succeeded'
-          | 'failed'
-          | undefined) ?? null,
+      coverStatus: asCoverStatus(
+        document.currentPublishedVersion?.previewSnapshotJobs?.[0]?.status,
+      ),
       coverError: document.currentPublishedVersion?.previewSnapshotJobs?.[0]?.error ?? null,
       palette: extracted?.colors ?? [],
       states: manifest?.states ?? [],
       tokens: manifest?.tokens?.length ? manifest.tokens : (extracted?.tokens ?? []),
+      animated: isAnimatedAsset(document.kind, document.format, manifest),
       version: document.currentPublishedVersion
         ? {
             id: document.currentPublishedVersion.id,
@@ -1163,10 +1395,7 @@ export class DesignAssetService {
     if (manifest?.schemaVersion !== 'aurum.asset.v1') {
       throw new BadRequestException('manifest.schemaVersion 必须是 aurum.asset.v1');
     }
-    if (
-      typeof manifest.slug !== 'string' ||
-      !/^[a-z0-9][a-z0-9-]*$/.test(manifest.slug)
-    ) {
+    if (typeof manifest.slug !== 'string' || !/^[a-z0-9][a-z0-9-]*$/.test(manifest.slug)) {
       throw new BadRequestException('manifest.slug 必须是小写 kebab-case');
     }
     if (typeof manifest.name !== 'string' || !manifest.name.trim()) {
@@ -1380,8 +1609,7 @@ export class DesignAssetService {
 
   private async renderDesignBundle(kind: 'component' | 'animation', content: JsonRecord) {
     const resolved = await this.resolveDesignContent(content);
-    const renderable =
-      kind === 'component' ? normalizeComponentStateVariants(resolved) : resolved;
+    const renderable = kind === 'component' ? normalizeComponentStateVariants(resolved) : resolved;
     return buildBundle(kind, renderable, collectWithFixtureDependencies(renderable));
   }
 

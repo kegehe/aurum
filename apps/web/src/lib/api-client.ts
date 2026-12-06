@@ -107,9 +107,13 @@ export function del<T>(endpoint: string): Promise<T> {
   return request<T>(endpoint, { method: 'DELETE' });
 }
 
-export function designGet<T>(endpoint: string, params?: Record<string, unknown>): Promise<T> {
+export function designGet<T>(
+  endpoint: string,
+  params?: Record<string, unknown>,
+  options?: RequestInit,
+): Promise<T> {
   const qs = params ? `?${buildQueryString(params)}` : '';
-  return request<T>(`${endpoint}${qs}`, undefined, DESIGN_BASE_URL);
+  return request<T>(`${endpoint}${qs}`, options, DESIGN_BASE_URL);
 }
 
 export function designPost<T>(endpoint: string, body?: unknown): Promise<T> {
@@ -231,7 +235,9 @@ export function upload<T>(
     };
     xhr.onerror = () =>
       settle(() =>
-        reject(new ApiError({ statusCode: 0, message: '网络异常，上传失败', error: 'UploadError' })),
+        reject(
+          new ApiError({ statusCode: 0, message: '网络异常，上传失败', error: 'UploadError' }),
+        ),
       );
     xhr.onabort = () => settle(() => reject(abortError()));
     xhr.ontimeout = () =>
@@ -252,7 +258,7 @@ export function upload<T>(
  * - 嵌套对象：key[sub]=v（后端 qs 解析器会还原成嵌套对象）
  * - 跳过 undefined/null
  */
-function buildQueryString(params: Record<string, unknown>): string {
+export function buildQueryString(params: Record<string, unknown>): string {
   const sp = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value === undefined || value === null) continue;

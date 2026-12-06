@@ -1,0 +1,202 @@
+.mo {
+  --mo-ink: #f2f2f2;
+  --mo-soft: #d6d6d6;
+  --mo-dim: #8a8a8a;
+  --mo-track: #2a2a2a;
+  --mo-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --mo-out: cubic-bezier(0.22, 1, 0.36, 1);
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  color: var(--mo-ink);
+  font:
+    500 11px/1 ui-sans-serif,
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.mo *,
+.mo *::before,
+.mo *::after {
+  box-sizing: border-box;
+}
+/* 组件内联的 <defs> 容器（goo filter、clipPath）：占零尺寸，不参与布局 */
+.mo-defs {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mo *,
+  .mo *::before,
+  .mo *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}
+
+/* 参考里轨道始终是一块灰色胶囊，进度靠轨道整体变亮表达，
+ * 不会出现「整条被白色填满」的观感；滑块才是白色的那个圆。 */
+.mo--swipe {
+  position: relative;
+  width: 134px;
+  height: 40px;
+  border-radius: 999px;
+  background: #262626;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+  animation: moSwipeTrack 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+.mo--swipe .mo-swipe-knob {
+  box-shadow: 0 2px 7px rgba(0, 0, 0, 0.45);
+  position: absolute;
+  left: 5px;
+  top: 5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  background: var(--mo-ink);
+  color: #141414;
+  animation: moSwipeKnob 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+/* 参考在滑道右端有 3 个「>>>」提示，滑块走过会淡出 */
+.mo--swipe .mo-swipe-hint {
+  position: absolute;
+  right: 13px;
+  top: 50%;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  transform: translateY(-50%);
+  animation: moSwipeHint 2.4s ease-in-out infinite;
+}
+.mo--swipe .mo-swipe-hint i {
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid rgba(255, 255, 255, 0.24);
+  border-top: 1.5px solid rgba(255, 255, 255, 0.24);
+  transform: rotate(45deg);
+}
+/* 滑块 62% 靠到右端，「>>>」在它到达前后各留一点余量淡出，96% 滑块回位时再出现 */
+@keyframes moSwipeHint {
+  0%,
+  30% {
+    opacity: 1;
+  }
+  48%,
+  86% {
+    opacity: 0;
+  }
+  96%,
+  100% {
+    opacity: 1;
+  }
+}
+.mo--swipe .mo-swipe-knob svg {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  stroke: currentColor;
+  stroke-width: 2;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.mo--swipe .mo-swipe-arrow {
+  animation: moSwipeArrow 2.4s ease-in-out infinite;
+}
+.mo--swipe .mo-swipe-check {
+  opacity: 0;
+  animation: moSwipeCheck 2.4s ease-in-out infinite;
+}
+/* 对勾只在滑块停在右端时出现（72~80%），回程前就淡掉——
+   否则滑块已经滑回左端、按钮上还挂着一个勾，像是状态错乱 */
+@keyframes moSwipeCheck {
+  0%,
+  64% {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  72%,
+  80% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  88%,
+  100% {
+    opacity: 0;
+    transform: scale(1);
+  }
+}
+@keyframes moSwipeTrack {
+  0%,
+  18% {
+    background: #262626;
+  }
+  34% {
+    background: #313131;
+  }
+  62%,
+  92% {
+    background: #454545;
+  }
+  100% {
+    background: #262626;
+  }
+}
+@keyframes moSwipeKnob {
+  0%,
+  18% {
+    transform: translateX(0);
+  }
+  62%,
+  80% {
+    transform: translateX(94px);
+  }
+  96%,
+  100% {
+    transform: translateX(0);
+  }
+}
+@keyframes moSwipeArrow {
+  0%,
+  18% {
+    opacity: 1;
+  }
+  40%,
+  90% {
+    opacity: 0;
+  }
+}
+
+.mo-preview {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  box-sizing: border-box;
+  background: #0b0b0b;
+}
+@media (min-width: 1000px) {
+  .mo-preview > .mo {
+    transform: scale(2.8);
+  }
+}

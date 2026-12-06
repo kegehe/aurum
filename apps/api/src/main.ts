@@ -46,7 +46,11 @@ async function bootstrap() {
     ...(process.env.NODE_ENV === 'production'
       ? { origin: process.env.CORS_ORIGIN?.split(',') ?? false }
       : {}),
-    exposedHeaders: ['X-Resource-Found-Count', 'X-Resource-Missing-Count'],
+    exposedHeaders: [
+      'X-Resource-Found-Count',
+      'X-Resource-Missing-Count',
+      'X-Resource-Export-Count',
+    ],
   });
 
   const port = process.env.PORT || 3000;

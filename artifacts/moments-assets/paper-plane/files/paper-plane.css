@@ -1,0 +1,150 @@
+.mo {
+  --mo-ink: #f2f2f2;
+  --mo-soft: #d6d6d6;
+  --mo-dim: #8a8a8a;
+  --mo-track: #2a2a2a;
+  --mo-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --mo-out: cubic-bezier(0.22, 1, 0.36, 1);
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  color: var(--mo-ink);
+  font:
+    500 11px/1 ui-sans-serif,
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.mo *,
+.mo *::before,
+.mo *::after {
+  box-sizing: border-box;
+}
+/* 组件内联的 <defs> 容器（goo filter、clipPath）：占零尺寸，不参与布局 */
+.mo-defs {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mo *,
+  .mo *::before,
+  .mo *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}
+
+.mo--plane {
+  position: relative;
+  overflow: visible;
+  width: 112px;
+  height: 40px;
+}
+.mo--plane b {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: #232323;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  color: var(--mo-ink);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  overflow: hidden;
+}
+.mo--plane b i {
+  display: block;
+  font-style: normal;
+  transform: translateX(-5px);
+  animation: moPlaneText 2.2s ease-in-out infinite;
+}
+.mo--plane u {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: #232323;
+  transform-origin: 100% 50%;
+  animation: moPlaneCover 2.2s ease-in-out infinite;
+}
+.mo--plane svg {
+  position: absolute;
+  right: 11px;
+  top: 12px;
+  width: 15px;
+  height: 15px;
+  fill: var(--mo-ink);
+  animation: moPlaneFly 2.2s var(--mo-out) infinite;
+}
+@keyframes moPlaneText {
+  0%,
+  45% {
+    opacity: 1;
+  }
+  60%,
+  100% {
+    opacity: 0.92;
+  }
+}
+@keyframes moPlaneCover {
+  0%,
+  20% {
+    transform: scaleX(0);
+  }
+  55%,
+  70% {
+    transform: scaleX(0.3);
+  }
+  85%,
+  100% {
+    transform: scaleX(0);
+  }
+}
+@keyframes moPlaneFly {
+  0%,
+  32% {
+    transform: translate(0, 0) rotate(0deg);
+    opacity: 1;
+  }
+  46% {
+    transform: translate(7px, -9px) rotate(-10deg);
+    opacity: 1;
+  }
+  60% {
+    transform: translate(26px, -24px) rotate(-16deg);
+    opacity: 0.9;
+  }
+  72%,
+  100% {
+    transform: translate(42px, -40px) rotate(-22deg);
+    opacity: 0;
+  }
+}
+
+.mo-preview {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  box-sizing: border-box;
+  background: #0b0b0b;
+}
+@media (min-width: 1000px) {
+  .mo-preview > .mo {
+    transform: scale(2.8);
+  }
+}

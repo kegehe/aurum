@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-bars-fade",
+  "name": "微交互 · 竖条渐隐",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Bars Fade（竖条渐隐）：三根竖条按 120ms 错峰呼吸：亮度假象来自不透明度而非换色，中段最亮、两端保持两种灰。错峰让整排读起来有方向，而不是一起闪。",
+  "whenToUse": "需要「三根竖条按 120ms 错峰呼吸：亮度假象来自不透明度而非换色，中段最亮、两端保持两…」这类反馈时；触发方式为 continuous，时长 1400ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Bars Fade",
+    "渐隐",
+    "错峰",
+    "加载"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/bars-fade.tsx",
+      "target": "components/moments/bars-fade.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/bars-fade.css",
+      "target": "components/moments/bars-fade.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "竖条渐隐",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "1400ms",
+    "easing": "cubic-bezier(0.4,0,0.2,1)",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "三根竖条按 120ms 错峰呼吸：亮度假象来自不透明度而非换色，中段最亮、两端保持两种灰。错峰让整排读起来有方向，而不是一起闪。",
+    "usage": "用于竖条渐隐这类微反馈；1400ms / cubic-bezier(0.4,0,0.2,1)",
+    "examples": [
+      "<BarsFade />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

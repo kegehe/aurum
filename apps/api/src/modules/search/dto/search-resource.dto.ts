@@ -170,6 +170,20 @@ export class SearchResourceDto extends PaginationDto {
   @IsEnum(ProcessingStatus)
   processingStatus?: ProcessingStatus;
 
+  /** 仅返回内容重复的资源（duplicateOfId 非空），便于集中清理冗余副本 */
+  @IsOptional()
+  // 必须先用 @Type 固定成 String：ValidationPipe 开了 enableImplicitConversion，
+  // 且 tsc 会为 boolean 属性产出 design:type=Boolean，class-transformer 会抢在
+  // @Transform 之前执行 Boolean('false') === true，导致 duplicateOnly=false 反被当成开启。
+  @Type(() => String)
+  @Transform(({ value }) => {
+    if (value === 'true') return true;
+    if (value === 'false') return false;
+    return value;
+  })
+  @IsBoolean()
+  duplicateOnly?: boolean;
+
   @IsOptional()
   @Transform(({ value }) => {
     if (value === 'true') return true;

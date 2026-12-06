@@ -6,8 +6,8 @@ import type { JsonRecord } from './design.types';
  * AI 输出自修复。
  *
  * 这批用例守的是一个真实缺口：`parseResult` 不做 schema 校验，第一次真正的校验
- * 发生在 `createCandidate` → `validateDesignContent`，而它抛错曾经让**整批**
- * ai_generate 任务判死——外行说一句话就看到"设计任务失败"。
+ * 发生在 `validateDesignContent`，而它抛错曾经让**整批**生成任务判死——
+ * 外行说一句话就看到"设计任务失败"。
  */
 function buildService(responses: string[]) {
   const prompts: string[] = [];

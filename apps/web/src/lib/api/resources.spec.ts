@@ -1,3 +1,4 @@
+import { ResourceType } from '@aurum/shared-types';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { EmptyTrashProgress } from '../types';
 import {
@@ -5,6 +6,7 @@ import {
   canStreamZipToDisk,
   downloadResourcesZip,
   emptyTrashStream,
+  exportResourceCatalog,
   listResourceIds,
 } from './resources';
 
@@ -336,6 +338,57 @@ describe('listResourceIds', () => {
     // 全选靠服务端一次返回全部 ID，不能再带分页参数
     expect(url).not.toContain('page=');
     expect(url).not.toContain('pageSize=');
+  });
+});
+
+describe('exportResourceCatalog', () => {
+  it('requests the filtered catalog as one download and does not send pagination', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response('标题\n', {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'X-Resource-Export-Count': '2',
+          'Content-Disposition':
+            "attachment; filename*=UTF-8''%E8%B5%84%E6%BA%90%E6%B8%85%E5%8D%95.csv",
+        },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const anchor = document.createElement('a');
+    const click = vi.spyOn(anchor, 'click').mockImplementation(() => undefined);
+    vi.spyOn(document, 'createElement').mockReturnValue(anchor);
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:catalog');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const append = vi.spyOn(document.body, 'appendChild').mockImplementation((node) => node);
+
+    await expect(
+      exportResourceCatalog(
+        {
+          keyword: '春',
+          resourceType: ResourceType.image,
+          deletedOnly: true,
+          sizeRange: { min: 1048576 },
+          sortBy: 'sizeBytes',
+          sortOrder: 'desc',
+        },
+        'csv',
+      ),
+    ).resolves.toEqual({ count: 2, filename: '资源清单.csv' });
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(init).toEqual({ cache: 'no-store' });
+    expect(url).toContain('/resources/export?');
+    expect(url).toContain('keyword=');
+    expect(url).toContain('resourceType=image');
+    expect(url).toContain('deletedOnly=true');
+    expect(url).toContain('sizeRange%5Bmin%5D=1048576');
+    expect(url).toContain('sortBy=sizeBytes');
+    expect(url).toContain('format=csv');
+    expect(url).not.toContain('page=');
+    expect(url).not.toContain('pageSize=');
+    expect(click).toHaveBeenCalledOnce();
+    append.mockRestore();
   });
 });
 

@@ -1,10 +1,5 @@
-import {
-  BadRequestException,
-  ConflictException,
-  ServiceUnavailableException,
-} from '@nestjs/common';
+import { ConflictException, ServiceUnavailableException } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
-import { AI_REPAIR_ATTEMPTS } from './design-agent.service';
 import { canonicalJson, contentHash, getCandidateContent } from './design-content';
 import { DesignService } from './design.service';
 
@@ -15,96 +10,6 @@ function createMediaStub() {
     assertAvailable: vi.fn().mockResolvedValue(undefined),
   };
 }
-
-/**
- * AI 输出的修复重试。
- *
- * 守的是"整批判死"这个缺口：模型少写一个合法颜色，曾经让这一批候选全部丢失，
- * 运营看到的是"设计任务失败"而不是"这一个方案没做出来"。
- */
-describe('DesignService.createCandidateWithRepair', () => {
-  type Outcome = { id: string } | { error: string };
-
-  function build(agent: unknown) {
-    const service = new DesignService(
-      {} as never,
-      agent as never,
-      {} as never,
-      {} as never,
-      {} as never,
-      {} as never,
-      createMediaStub() as never,
-    );
-    const internals = service as never as {
-      createCandidate: ReturnType<typeof vi.fn>;
-      assertTaskLease: ReturnType<typeof vi.fn>;
-      createCandidateWithRepair(args: Record<string, unknown>): Promise<Outcome>;
-    };
-    internals.createCandidate = vi.fn();
-    internals.assertTaskLease = vi.fn().mockResolvedValue(undefined);
-    return internals;
-  }
-
-  const args = {
-    draftId: 'draft-1',
-    taskId: 'task-1',
-    leaseToken: 'lease-1',
-    kind: 'component',
-    baseContent: { schemaVersion: 'aurum.component.v2' },
-    label: 'AI 方案 1',
-    rationale: '理由',
-    content: { schemaVersion: 'aurum.component.v2', variants: {} },
-    generationKey: 'task-1:0',
-  };
-  const repaired = { schemaVersion: 'aurum.component.v2', variants: { default: {} } };
-
-  it('recovers when a repair round produces a legal candidate', async () => {
-    const repairCandidate = vi.fn().mockResolvedValue(repaired);
-    const internals = build({ repairCandidate });
-    internals.createCandidate
-      .mockRejectedValueOnce(new BadRequestException('背景色不合法'))
-      .mockResolvedValueOnce({ id: 'candidate-1' });
-
-    await expect(internals.createCandidateWithRepair(args)).resolves.toEqual({ id: 'candidate-1' });
-    expect(repairCandidate).toHaveBeenCalledTimes(1);
-    expect(repairCandidate.mock.calls[0][0].error).toBe('背景色不合法');
-    // 第二次提交的必须是修好的内容，而不是原样重试
-    expect(internals.createCandidate.mock.calls[1][1].content).toEqual(repaired);
-  });
-
-  it('gives up after the repair budget and reports the last error', async () => {
-    const repairCandidate = vi.fn().mockResolvedValue(repaired);
-    const internals = build({ repairCandidate });
-    internals.createCandidate.mockRejectedValue(new BadRequestException('仍然不合法'));
-
-    await expect(internals.createCandidateWithRepair(args)).resolves.toEqual({
-      error: '仍然不合法',
-    });
-    expect(internals.createCandidate).toHaveBeenCalledTimes(AI_REPAIR_ATTEMPTS + 1);
-    expect(repairCandidate).toHaveBeenCalledTimes(AI_REPAIR_ATTEMPTS);
-  });
-
-  it('does not spend an AI call on errors the model cannot fix', async () => {
-    const repairCandidate = vi.fn();
-    const internals = build({ repairCandidate });
-    internals.createCandidate.mockRejectedValue(new ConflictException('任务已取消'));
-
-    await expect(internals.createCandidateWithRepair(args)).rejects.toThrow('任务已取消');
-    expect(repairCandidate).not.toHaveBeenCalled();
-  });
-
-  it('still reports the schema error when the repair call itself fails', async () => {
-    const repairCandidate = vi.fn().mockRejectedValue(new ServiceUnavailableException('AI 未配置'));
-    const internals = build({ repairCandidate });
-    internals.createCandidate.mockRejectedValue(new BadRequestException('背景色不合法'));
-
-    await expect(internals.createCandidateWithRepair(args)).resolves.toEqual({
-      error: '背景色不合法',
-    });
-    // 修复调用失败不该把候选变成"另一个错误"，运营要看到真正的失败原因
-    expect(repairCandidate).toHaveBeenCalledTimes(1);
-  });
-});
 
 /**
  * 一键保存并发布。
@@ -450,7 +355,7 @@ describe('DesignService.finishAutoPublish', () => {
 
   it('still marks the task failed when publication itself fails', async () => {
     const { service, prisma } = build({ status: 'validated', draft: { status: 'ready' } });
-    service.publishDraft.mockRejectedValue(new Error('草稿基准版本已过期'));
+    service.publishDraft.mockRejectedValue(new ConflictException('草稿基准版本已过期'));
 
     await service.finishAutoPublish(...publishArgs);
 
@@ -460,6 +365,23 @@ describe('DesignService.finishAutoPublish', () => {
         status: 'failed',
         errorCode: 'DESIGN_PUBLISH_FAILED',
         errorMessage: '草稿基准版本已过期',
+      }),
+    });
+    expect(service.copyCandidateSnapshotsToVersion).not.toHaveBeenCalled();
+  });
+
+  it('marks transient publish failures as retryable', async () => {
+    const { service, prisma } = build({ status: 'validated', draft: { status: 'ready' } });
+    service.publishDraft.mockRejectedValue(new Error('database is locked'));
+
+    await service.finishAutoPublish(...publishArgs);
+
+    expect(prisma.designTask.update).toHaveBeenCalledWith({
+      where: { id: 'task-1' },
+      data: expect.objectContaining({
+        status: 'failed',
+        errorCode: 'DESIGN_PUBLISH_TRANSIENT',
+        errorMessage: 'database is locked',
       }),
     });
     expect(service.copyCandidateSnapshotsToVersion).not.toHaveBeenCalled();
@@ -1357,7 +1279,7 @@ describe('DesignService.processNextTask 的失败落库', () => {
     };
     const prisma = {
       designTask: {
-        findMany: vi.fn().mockResolvedValue([]),
+        count: vi.fn().mockResolvedValue(0),
         findFirst: vi.fn().mockResolvedValue({
           id: 'task-1',
           taskType: 'ai_compose',
@@ -1402,58 +1324,319 @@ describe('DesignService.processNextTask 的失败落库', () => {
 });
 
 /**
- * 审核台的轮询入口。
+ * 过期租约回收的节流。
  *
- * 守的两件事：任务查询必须能按草稿收窄（否则每次轮询都扫整张任务表），
- * 并且不把 input/result 整行返回给只需要状态字段的列表界面。
+ * 轮询每秒一次，但回收曾是无条件执行的：空闲期每秒固定发 1 次 findMany 和
+ * 2 次 updateMany，两条 UPDATE 即使命中 0 行也会抢 SQLite 唯一的写锁。
  */
-describe('DesignService.listTasks', () => {
-  function build() {
-    const findMany = vi.fn().mockResolvedValue([]);
+describe('DesignService.processNextTask 的过期租约回收', () => {
+  function build(expiredTasks: Array<Record<string, unknown>>) {
+    const prisma = {
+      designTask: {
+        count: vi.fn().mockResolvedValueOnce(expiredTasks.length).mockResolvedValue(0),
+        findFirst: vi.fn().mockResolvedValue(null),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
     const service = new DesignService(
-      { designTask: { findMany } } as never,
+      prisma as never,
       {} as never,
       {} as never,
       {} as never,
       {} as never,
       {} as never,
-      {} as never,
+      createMediaStub() as never,
     );
-    return { service, findMany };
+    return { service, prisma };
   }
 
-  it('按草稿收窄：候选任务走关系，AI 任务按 input 里的 draftId 匹配', async () => {
-    const { service, findMany } = build();
+  it('空闲时按固定间隔回收，不再每秒查询和写库', async () => {
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const { service, prisma } = build([]);
 
-    await service.listTasks({ draftId: 'draft-1' });
+      await service.processNextTask();
+      await service.processNextTask();
+      await service.processNextTask();
 
-    const args = findMany.mock.calls[0][0];
-    expect(args.where.OR).toEqual([
-      { candidate: { draftId: 'draft-1' } },
-      { candidateId: null, input: { contains: '"draftId":"draft-1"' } },
+      // 只有第一轮做了回收查询；每次轮询都照常查待处理任务
+      expect(prisma.designTask.count).toHaveBeenCalledTimes(1);
+      expect(prisma.designTask.findFirst).toHaveBeenCalledTimes(3);
+      // 没有过期任务时不发任何 UPDATE
+      expect(prisma.designTask.updateMany).not.toHaveBeenCalled();
+
+      now += 30_000;
+      await service.processNextTask();
+      expect(prisma.designTask.count).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('租约过期的任务仍会被重置为 pending 并累加重试次数', async () => {
+    const { service, prisma } = build([
+      { id: 'task-1', taskType: 'render_validate', retryCount: 1, input: null },
     ]);
-    expect(args.select.input).toBeUndefined();
-    expect(args.select.result).toBeUndefined();
-    expect(args.select.status).toBe(true);
+
+    await service.processNextTask();
+
+    const updates = prisma.designTask.updateMany.mock.calls.map((call) => call[0]);
+    expect(updates).toHaveLength(2);
+    expect(updates[0].where).toMatchObject({ status: 'running', retryCount: { lt: 3 } });
+    expect(updates[0].data).toMatchObject({
+      status: 'pending',
+      retryCount: { increment: 1 },
+      errorCode: 'LEASE_EXPIRED',
+    });
+    expect(updates[1].where).toMatchObject({ status: 'running', retryCount: { gte: 3 } });
+    expect(updates[1].data).toMatchObject({ status: 'failed', errorCode: 'LEASE_EXPIRED' });
+  });
+});
+
+describe('DesignService.retryTask', () => {
+  function build(task: Record<string, unknown>) {
+    const prisma = {
+      designTask: {
+        findUnique: vi.fn().mockResolvedValue(task),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        findUniqueOrThrow: vi.fn().mockResolvedValue({ ...task, status: 'pending' }),
+      },
+      candidateProposal: {
+        findUnique: vi.fn().mockResolvedValue({ draft: { document: { status: 'published' } } }),
+      },
+    };
+    const service = new DesignService(
+      prisma as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      createMediaStub() as never,
+    );
+    return { service, prisma };
+  }
+
+  const failedRender = {
+    id: 'task-1',
+    taskType: 'render_validate',
+    candidateId: 'candidate-1',
+    status: 'failed',
+    errorCode: 'DESIGN_TASK_FAILED',
+    errorMessage: 'renderer timeout',
+    retryCount: 0,
+  };
+
+  it('只允许重试渲染任务', async () => {
+    const { service } = build({ ...failedRender, taskType: 'ai_compose', candidateId: null });
+
+    await expect(service.retryTask('task-1')).rejects.toThrow('只有渲染任务');
   });
 
-  it('status 与 draftId 同时给出时两个条件叠加', async () => {
-    const { service, findMany } = build();
+  it('门禁失败不允许重试', async () => {
+    const { service } = build({ ...failedRender, errorCode: 'DESIGN_PUBLISH_GATE_FAILED' });
 
-    await service.listTasks({ status: 'pending', draftId: 'draft-1' });
-
-    const args = findMany.mock.calls[0][0];
-    expect(args.where.status).toBe('pending');
-    expect(args.where.OR).toHaveLength(2);
+    await expect(service.retryTask('task-1')).rejects.toThrow('门禁未通过');
   });
 
-  it('不带参数时保持原有行为：不过滤、仍只选列表字段', async () => {
-    const { service, findMany } = build();
+  it('发布阶段失败不允许重试', async () => {
+    const { service } = build({ ...failedRender, errorCode: 'DESIGN_PUBLISH_FAILED' });
 
-    await service.listTasks();
+    await expect(service.retryTask('task-1')).rejects.toThrow('请重新发布');
+  });
 
-    const args = findMany.mock.calls[0][0];
-    expect(args.where).toEqual({});
-    expect(args.select.result).toBeUndefined();
+  it('瞬时发布失败允许重试', async () => {
+    const { service } = build({ ...failedRender, errorCode: 'DESIGN_PUBLISH_TRANSIENT' });
+
+    await expect(service.retryTask('task-1')).resolves.toMatchObject({ status: 'pending' });
+  });
+
+  it('重试预算耗尽后拒绝', async () => {
+    const { service } = build({ ...failedRender, retryCount: 3 });
+
+    await expect(service.retryTask('task-1')).rejects.toThrow('最多重试 3 次');
+  });
+
+  it('只有失败任务可以重试', async () => {
+    const { service } = build({ ...failedRender, status: 'pending' });
+
+    await expect(service.retryTask('task-1')).rejects.toThrow('只有失败任务');
+  });
+
+  it('已归档的资产不允许通过重试重新发布', async () => {
+    const { service, prisma } = build(failedRender);
+    prisma.candidateProposal.findUnique.mockResolvedValue({
+      draft: { document: { status: 'archived' } },
+    });
+
+    await expect(service.retryTask('task-1')).rejects.toThrow('资产已归档');
+  });
+
+  it('任务状态被并发改变时拒绝重试', async () => {
+    const { service, prisma } = build(failedRender);
+    prisma.designTask.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(service.retryTask('task-1')).rejects.toThrow('任务状态已变化');
+  });
+
+  it('把失败任务重置为 pending 并累计重试次数', async () => {
+    const { service, prisma } = build(failedRender);
+
+    const task = await service.retryTask('task-1');
+
+    expect(prisma.designTask.updateMany).toHaveBeenCalledWith({
+      where: { id: 'task-1', status: 'failed' },
+      data: {
+        status: 'pending',
+        retryCount: { increment: 1 },
+        errorCode: null,
+        errorMessage: null,
+        startedAt: null,
+        finishedAt: null,
+        leaseToken: null,
+        leaseExpiresAt: null,
+      },
+    });
+    expect(task.status).toBe('pending');
+  });
+});
+
+/**
+ * 渲染产物的失败回收。
+ *
+ * 渲染先写存储、后写数据库；任务取消或租约丢失时事务一行都没写，这些 PNG 就
+ * 没有任何记录指向它们，而一致性检查以前又整体豁免了 design-previews/ 与
+ * design-diffs/。守两件事：本次写入且无人引用的要删掉；内容寻址复用到的旧
+ * 文件仍被快照或任务 result 引用时必须留下。
+ */
+describe('DesignService.processNextTask 的渲染产物回收', () => {
+  const theme = {
+    tokenSchemaVersion: 'aurum.tokens.v1',
+    tokens: { color: { primary: { $type: 'color', $value: '#1769aa' } } },
+  };
+  const patch = JSON.stringify({
+    schema: 'aurum.domain-patch.v1',
+    operations: [{ op: 'replace_document_content', documentKind: 'theme', value: theme }],
+  });
+  const outputs = [
+    {
+      viewport: 'desktop',
+      snapshotKey: 'design-previews/aa.png',
+      diffKey: 'design-diffs/aa.png',
+      artifactHash: 'hash-1',
+      changedPixels: 12,
+    },
+  ];
+
+  function build(
+    options: {
+      snapshots?: Array<{ storagePath: string }>;
+      taskResults?: string[];
+      otherRunner?: number;
+    } = {},
+  ) {
+    const prisma = {
+      designTask: {
+        // 租约回收按 where 里有没有 candidateId 区分：回收查询从来不带它
+        count: vi.fn(async (args: { where?: { candidateId?: string } }) =>
+          args?.where?.candidateId ? (options.otherRunner ?? 0) : 0,
+        ),
+        findMany: vi.fn(async (args: { where?: { candidateId?: string } }) =>
+          args?.where?.candidateId ? (options.taskResults ?? []).map((result) => ({ result })) : [],
+        ),
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'task-1',
+          taskType: 'render_validate',
+          status: 'pending',
+          candidateId: 'candidate-1',
+          retryCount: 0,
+          input: JSON.stringify({ autoPublish: false }),
+        }),
+        updateMany: vi
+          .fn()
+          .mockResolvedValueOnce({ count: 1 }) // 认领
+          .mockResolvedValueOnce({ count: 0 }), // 完成事务：任务已被取消/租约已丢
+        findUnique: vi.fn(),
+      },
+      candidateProposal: {
+        findUniqueOrThrow: vi.fn().mockResolvedValue({
+          id: 'candidate-1',
+          patch,
+          draft: {
+            id: 'draft-1',
+            document: { kind: 'theme' },
+            baseVersion: { content: JSON.stringify(theme) },
+          },
+        }),
+      },
+      previewSnapshot: {
+        findMany: vi.fn().mockResolvedValue(options.snapshots ?? []),
+      },
+      $transaction: vi.fn(async (callback: (tx: unknown) => Promise<unknown>) => callback(prisma)),
+    };
+    const storage = { delete: vi.fn().mockResolvedValue(undefined) };
+    const renderer = {
+      render: vi.fn().mockResolvedValue({
+        browserVersion: 'test',
+        fontStack: 'Arial',
+        fixtureVersion: 'aurum.fixture.v2',
+        outputs,
+      }),
+    };
+    const service = new DesignService(
+      prisma as never,
+      {} as never,
+      renderer as never,
+      storage as never,
+      {} as never,
+      {} as never,
+      createMediaStub() as never,
+    );
+    return { service, storage };
+  }
+
+  it('取消后删除本次写入且无人引用的产物', async () => {
+    const { service, storage } = build();
+
+    await service.processNextTask();
+
+    expect(storage.delete).toHaveBeenCalledTimes(2);
+    expect(storage.delete).toHaveBeenCalledWith('design-previews/aa.png');
+    expect(storage.delete).toHaveBeenCalledWith('design-diffs/aa.png');
+  });
+
+  it('内容寻址复用到的旧产物仍被引用时保留', async () => {
+    const { service, storage } = build({
+      snapshots: [{ storagePath: 'design-previews/aa.png' }],
+      taskResults: [
+        JSON.stringify({
+          previews: [{ snapshotKey: 'design-previews/aa.png', diffKey: 'design-diffs/aa.png' }],
+        }),
+      ],
+    });
+
+    await service.processNextTask();
+
+    expect(storage.delete).not.toHaveBeenCalled();
+  });
+
+  it('另一执行者仍在渲染同一候选时不动产物', async () => {
+    // 租约过期后任务被别的进程重新认领：它可能刚写完同一批 key、事务还没提交，
+    // 此时查不到引用。删掉会让它提交出坏预览。
+    const { service, storage } = build({ otherRunner: 1 });
+
+    await service.processNextTask();
+
+    expect(storage.delete).not.toHaveBeenCalled();
+  });
+
+  it('损坏的任务 result 不阻断回收', async () => {
+    // 一个坏行不该让整批失败回收被放弃（否则每失败一次就多留一批文件）
+    const { service, storage } = build({ taskResults: ['not-json'] });
+
+    await service.processNextTask();
+
+    expect(storage.delete).toHaveBeenCalledTimes(2);
   });
 });

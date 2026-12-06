@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-scrub-wave",
+  "name": "微交互 · 拖动波形",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Scrub Wave（拖动波形）：30 根 2.5px 的细柱排成三条波峰（第 6、18、30 根到顶），播放头经过的提亮到白、没到的留暗灰。柱高用从参考里量出来的固定数组，随机波形读起来像噪音。",
+  "whenToUse": "需要「30 根 2.5px 的细柱排成三条波峰（第 6、18、30 根到顶），播放头经过的…」这类反馈时；触发方式为 continuous，时长 1500ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Scrub Wave",
+    "波形",
+    "播放头",
+    "拖动"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/scrub-wave.tsx",
+      "target": "components/moments/scrub-wave.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/scrub-wave.css",
+      "target": "components/moments/scrub-wave.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "拖动波形",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "1500ms",
+    "easing": "linear",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "30 根 2.5px 的细柱排成三条波峰（第 6、18、30 根到顶），播放头经过的提亮到白、没到的留暗灰。柱高用从参考里量出来的固定数组，随机波形读起来像噪音。",
+    "usage": "用于拖动波形这类微反馈；1500ms / linear",
+    "examples": [
+      "<ScrubWave />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

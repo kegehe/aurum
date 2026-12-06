@@ -37,10 +37,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
         {/* 主内容区域 */}
         <div className="md:pl-60">
-          <TopBar
-            showMenuButton
-            onMenuClick={() => setMobileOpen(true)}
-          />
+          <TopBar showMenuButton onMenuClick={() => setMobileOpen(true)} />
           <main className="p-6">{children}</main>
         </div>
       </div>

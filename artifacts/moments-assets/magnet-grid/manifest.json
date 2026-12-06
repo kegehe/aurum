@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-magnet-grid",
+  "name": "微交互 · 磁吸点阵",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Magnet Grid（磁吸点阵）：8×7 点阵里，离吸引点 1.5 格以内的点放大到 2.2 倍并提亮，衰减用 1-d/r 而不是线性。吸引点走 Lissajous 曲线，直线往复一眼就假。",
+  "whenToUse": "需要「8×7 点阵里，离吸引点 1.5 格以内的点放大到 2.2 倍并提亮，衰减用 1-d…」这类反馈时；触发方式为 continuous，时长 1800ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Magnet Grid",
+    "点阵",
+    "磁吸",
+    "距离衰减"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/magnet-grid.tsx",
+      "target": "components/moments/magnet-grid.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/magnet-grid.css",
+      "target": "components/moments/magnet-grid.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "磁吸点阵",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "1800ms",
+    "easing": "linear",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "8×7 点阵里，离吸引点 1.5 格以内的点放大到 2.2 倍并提亮，衰减用 1-d/r 而不是线性。吸引点走 Lissajous 曲线，直线往复一眼就假。",
+    "usage": "用于磁吸点阵这类微反馈；1800ms / linear",
+    "examples": [
+      "<MagnetGrid />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

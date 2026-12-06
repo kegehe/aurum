@@ -61,7 +61,7 @@ export class ResourceRepository {
       where: { id },
       include: {
         files: { orderBy: { createdAt: 'asc' } },
-        duplicateOf: { select: { id: true, title: true } },
+        duplicateOf: { select: { id: true, title: true, originalFilename: true } },
         sourceRecord: { select: { id: true, name: true, slug: true } },
         locators: { orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }] },
         provenance: { orderBy: { capturedAt: 'desc' }, take: 1 },
@@ -99,6 +99,29 @@ export class ResourceRepository {
       },
       orderBy: { deletedAt: 'asc' },
     });
+  }
+
+  /**
+   * 按 ID 批量查询资源及其文件存储路径。
+   *
+   * 不限定 deletedAt：批量彻底删除需要把「不存在」与「已不在回收站」区分开，
+   * 由 Service 逐条给出跳过原因。记录本身缺失时不会出现在结果里。
+   */
+  async findWithFilesByIds(ids: string[]) {
+    const resources = [];
+    for (const chunk of chunkIds(ids)) {
+      resources.push(
+        ...(await this.prisma.resource.findMany({
+          where: { id: { in: chunk } },
+          select: {
+            id: true,
+            deletedAt: true,
+            files: { select: { storagePath: true } },
+          },
+        })),
+      );
+    }
+    return resources;
   }
 
   async findActiveOriginalFiles(ids: string[]) {
@@ -172,6 +195,42 @@ export class ResourceRepository {
    */
   findIds(where?: Prisma.ResourceWhereInput): Promise<{ id: string }[]> {
     return this.prisma.resource.findMany({ where, select: { id: true } });
+  }
+
+  /**
+   * 清单导出的一页元数据。
+   * 只取标题、分类名和下载定位器的错误信息，不读文件表、也不取存储路径。
+   */
+  findCatalogBatch(params: {
+    where?: Prisma.ResourceWhereInput;
+    orderBy?: Prisma.ResourceOrderByWithRelationInput | Prisma.ResourceOrderByWithRelationInput[];
+    skip: number;
+    take: number;
+  }) {
+    const { where, orderBy, skip, take } = params;
+    return this.prisma.resource.findMany({
+      where,
+      orderBy,
+      skip,
+      take,
+      select: {
+        title: true,
+        originalFilename: true,
+        resourceType: true,
+        sizeBytes: true,
+        author: true,
+        source: true,
+        acquisitionMode: true,
+        createdAt: true,
+        category: { select: { name: true } },
+        locators: {
+          where: { locatorType: 'download' },
+          orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+          take: 1,
+          select: { lastError: true },
+        },
+      },
+    });
   }
 
   count(where?: Prisma.ResourceWhereInput): Promise<number> {

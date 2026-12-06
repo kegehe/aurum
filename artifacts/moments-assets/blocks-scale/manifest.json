@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-blocks-scale",
+  "name": "微交互 · 方块缩放",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Blocks Scale（方块缩放）：2×2 四个圆角方块按左上、右上、左下、右下依次 0.82→1.06 缩放，单块 35px、圆角只有 5px。顺序要沿视觉阅读路径，逆着来会读成「坏掉了」；亮度别跟着变，否则像在闪灯。",
+  "whenToUse": "需要「2×2 四个圆角方块按左上、右上、左下、右下依次 0.82→1.06 缩放，单块 3…」这类反馈时；触发方式为 continuous，时长 1100ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Blocks Scale",
+    "方块",
+    "级联",
+    "缩放"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/blocks-scale.tsx",
+      "target": "components/moments/blocks-scale.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/blocks-scale.css",
+      "target": "components/moments/blocks-scale.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "方块缩放",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "1100ms",
+    "easing": "cubic-bezier(0.34,1.56,0.64,1)",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "2×2 四个圆角方块按左上、右上、左下、右下依次 0.82→1.06 缩放，单块 35px、圆角只有 5px。顺序要沿视觉阅读路径，逆着来会读成「坏掉了」；亮度别跟着变，否则像在闪灯。",
+    "usage": "用于方块缩放这类微反馈；1100ms / cubic-bezier(0.34,1.56,0.64,1)",
+    "examples": [
+      "<BlocksScale />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

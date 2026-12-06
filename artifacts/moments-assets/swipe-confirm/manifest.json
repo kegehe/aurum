@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-swipe-confirm",
+  "name": "微交互 · 滑动确认",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Swipe Confirm（滑动确认）：滑块拖到 85% 才吸附到终点，中途松手回弹；到底后滑块切成对勾、轨道填白。阈值必须大于 0.8——太容易触发就失去了「确认」的重量。",
+  "whenToUse": "需要「滑块拖到 85% 才吸附到终点，中途松手回弹」这类反馈时；触发方式为 continuous，时长 1200ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Swipe Confirm",
+    "拖拽",
+    "确认",
+    "阈值"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/swipe-confirm.tsx",
+      "target": "components/moments/swipe-confirm.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/swipe-confirm.css",
+      "target": "components/moments/swipe-confirm.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "滑动确认",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "1200ms",
+    "easing": "cubic-bezier(0.22,1,0.36,1)",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "滑块拖到 85% 才吸附到终点，中途松手回弹；到底后滑块切成对勾、轨道填白。阈值必须大于 0.8——太容易触发就失去了「确认」的重量。",
+    "usage": "用于滑动确认这类微反馈；1200ms / cubic-bezier(0.22,1,0.36,1)",
+    "examples": [
+      "<SwipeConfirm />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

@@ -23,6 +23,8 @@ export type ResourceFilterState = {
   acquisitionMode: string;
   /** 只看收藏：与其它条件叠加，后端按 isFavorite 过滤 */
   favoriteOnly: boolean;
+  /** 只看重复：与其它条件叠加，后端按 duplicateOfId 非空过滤 */
+  duplicateOnly: boolean;
   author: string;
   dateField: DateField;
   dateFrom: string;
@@ -102,7 +104,7 @@ function buildDateRangeParam(
  * scope 的推导规则（与资源库列表页一致）：
  * - 有 categoryId：限定在该文件夹（根目录作用域，保留“子文件夹”导航语义）
  * - scope=all / scope=root：显式指定
- * - 只有关键词/类型/只看收藏：全库范围（顶栏全局搜索、类型深链、跨文件夹收藏视图）
+ * - 只有关键词/类型/只看收藏/只看重复：全库范围（顶栏全局搜索、类型深链、跨文件夹视图）
  * - 其余：根目录默认视图
  */
 export function filtersFromSearchParams(params: URLSearchParams): ResourceFilterState {
@@ -112,13 +114,14 @@ export function filtersFromSearchParams(params: URLSearchParams): ResourceFilter
   const categoryId = params.get('categoryId') ?? '';
   const scope = params.get('scope');
   const favoriteOnly = params.get('favorite') === 'true';
+  const duplicateOnly = params.get('duplicate') === 'true';
 
   let categoryScope: 'root' | 'all';
   if (categoryId) categoryScope = 'root';
   else if (scope === 'all') categoryScope = 'all';
   else if (scope === 'root') categoryScope = 'root';
-  // 收藏是跨文件夹的视角：只看收藏时默认全库，否则放在文件夹里的收藏会看不见
-  else if (keyword || resourceType || favoriteOnly) categoryScope = 'all';
+  // 收藏/重复都是跨文件夹的视角：否则放在文件夹里的资源会看不见
+  else if (keyword || resourceType || favoriteOnly || duplicateOnly) categoryScope = 'all';
   else categoryScope = 'root';
 
   return {
@@ -128,6 +131,7 @@ export function filtersFromSearchParams(params: URLSearchParams): ResourceFilter
     categoryScope,
     acquisitionMode: params.get('acquisitionMode') ?? '',
     favoriteOnly,
+    duplicateOnly,
     author: params.get('author') ?? '',
     dateField: parseDateField(params.get('dateField')),
     dateFrom: parseDateParam(params.get('dateFrom')),
@@ -147,6 +151,7 @@ function selectionFields(filters: ResourceFilterState): string[] {
     filters.categoryScope,
     filters.acquisitionMode,
     filters.favoriteOnly ? 'favorite' : '',
+    filters.duplicateOnly ? 'duplicate' : '',
     filters.author,
     filters.dateField,
     filters.dateFrom,
@@ -200,6 +205,7 @@ export function buildFilterParams(filters: ResourceFilterState): SearchResources
   else if (filters.categoryScope === 'root') params.uncategorized = true;
   if (filters.acquisitionMode) params.acquisitionMode = filters.acquisitionMode;
   if (filters.favoriteOnly) params.isFavorite = true;
+  if (filters.duplicateOnly) params.duplicateOnly = true;
   if (filters.author) params.author = filters.author;
 
   const dateRange = buildDateRangeParam(filters.dateFrom, filters.dateTo);
@@ -237,9 +243,9 @@ export function writeFilterParams(params: URLSearchParams, filters: ResourceFilt
   } else if (
     filters.categoryScope === 'root' &&
     !filters.categoryId &&
-    (filters.keyword || filters.resourceType || filters.favoriteOnly)
+    (filters.keyword || filters.resourceType || filters.favoriteOnly || filters.duplicateOnly)
   ) {
-    // 关键词/类型/只看收藏在 URL 读取时会被推断为全库范围，需显式 scope=root 保持“仅根目录”语义。
+    // 关键词/类型/收藏/重复在 URL 读取时会被推断为全库范围，需显式 scope=root 保持“仅根目录”语义。
     params.set('scope', 'root');
   } else {
     params.delete('scope');
@@ -248,6 +254,8 @@ export function writeFilterParams(params: URLSearchParams, filters: ResourceFilt
   else params.delete('acquisitionMode');
   if (filters.favoriteOnly) params.set('favorite', 'true');
   else params.delete('favorite');
+  if (filters.duplicateOnly) params.set('duplicate', 'true');
+  else params.delete('duplicate');
   if (filters.author) params.set('author', filters.author);
   else params.delete('author');
   if (filters.dateFrom) params.set('dateFrom', filters.dateFrom);

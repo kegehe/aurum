@@ -33,6 +33,12 @@ import {
  * - storage.getStream 内部再次做路径穿越校验
  */
 
+function parseCatalogFormat(format: unknown): 'csv' | 'json' {
+  if (format === undefined || format === '' || format === 'csv') return 'csv';
+  if (format === 'json') return 'json';
+  throw new BadRequestException('format 只能是 csv 或 json');
+}
+
 /** 统一流式响应：错误处理 + 客户端断开时销毁流，防止连接挂起 */
 function pipeStream(stream: Readable, res: Response) {
   stream.on('error', () => {
@@ -189,6 +195,31 @@ export class ResourceController {
     return this.resourceService.findIds(query);
   }
 
+  /**
+   * 导出当前筛选结果的资源清单（CSV / JSON）。
+   * 必须声明在 @Get(':id') 之前，否则 "export" 会被当作资源 ID。
+   * format 不进 SearchResourceDto：whitelist 会丢掉 DTO 上没有的字段。
+   */
+  @Get('export')
+  async exportCatalog(
+    @Query() query: SearchResourceDto,
+    @Query('format') format: unknown,
+    @Res() res: Response,
+  ) {
+    const parsed = parseCatalogFormat(format);
+    const { stream, filename, total } = await this.resourceService.openCatalogExport(query, parsed);
+    const encodedName = encodeURIComponent(filename);
+    res.setHeader(
+      'Content-Type',
+      parsed === 'csv' ? 'text/csv; charset=utf-8' : 'application/json; charset=utf-8',
+    );
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodedName}`);
+    res.setHeader('X-Resource-Export-Count', String(total));
+    // 同一筛选的 GET 会被浏览器缓存；资源改过之后再导出必须重新查库。
+    res.setHeader('Cache-Control', 'no-store');
+    pipeStream(stream, res);
+  }
+
   /** 相邻资源导航：在相同筛选/排序上下文中返回上一个/下一个资源 ID */
   @Get(':id/neighbors')
   neighbors(@Param('id') id: string, @Query() query: SearchResourceDto) {
@@ -243,6 +274,12 @@ export class ResourceController {
   @Post('batch/restore')
   batchRestore(@Body() dto: BatchResourceIdsDto) {
     return this.resourceService.batchRestore(dto.resourceIds);
+  }
+
+  /** 批量彻底删除（仅回收站内资源，逐条返回结果） */
+  @Post('batch/permanent')
+  batchPermanentDelete(@Body() dto: BatchResourceIdsDto) {
+    return this.resourceService.batchPermanentDelete(dto.resourceIds);
   }
 
   /** 资源详情（含文件、去重提示） */

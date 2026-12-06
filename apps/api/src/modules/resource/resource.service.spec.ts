@@ -47,8 +47,10 @@ function createService() {
     batchSoftDelete: vi.fn(),
     findActiveOriginalFiles: vi.fn(),
     findByIdWithRelations: vi.fn(),
+    findWithFilesByIds: vi.fn(),
     findDeletedWithFiles: vi.fn(),
     findIds: vi.fn(),
+    findCatalogBatch: vi.fn(),
     findMany: vi.fn(),
     getTrashFileUsage: vi.fn(),
     deleteDeleted: vi.fn(),
@@ -442,6 +444,104 @@ describe('ResourceService batch operations', () => {
     expect(resourceRepo.deleteDeleted).toHaveBeenCalledWith('r1');
   });
 
+  it('batch permanently deletes selected resources and returns per-item results', async () => {
+    const { service, resourceRepo, storage } = createService();
+    resourceRepo.findWithFilesByIds.mockResolvedValue([
+      { id: 'r1', deletedAt: new Date(), files: [{ storagePath: 'originals/a.txt' }] },
+      { id: 'r2', deletedAt: new Date(), files: [{ storagePath: 'originals/b.txt' }] },
+    ]);
+    resourceRepo.deleteDeleted.mockResolvedValue(1);
+
+    await expect(service.batchPermanentDelete(['r1', 'r2'])).resolves.toEqual({
+      resourceIds: ['r1', 'r2'],
+      deleted: 2,
+      deletedFiles: 2,
+      failed: 0,
+      failedResourceIds: [],
+      results: [
+        { id: 'r1', deleted: true, deletedFiles: 1 },
+        { id: 'r2', deleted: true, deletedFiles: 1 },
+      ],
+    });
+    // 一次引用检查覆盖整批，而不是逐条查
+    expect(resourceRepo.findWithFilesByIds).toHaveBeenCalledTimes(1);
+    expect(storage.delete).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports skipped items per resource without aborting the rest', async () => {
+    const { service, resourceRepo, fileRepo, storage } = createService();
+    resourceRepo.findWithFilesByIds.mockResolvedValue([
+      // missing: r-missing 不在结果里
+      { id: 'r-active', deletedAt: null, files: [{ storagePath: 'originals/active.txt' }] },
+      { id: 'r-restored', deletedAt: new Date(), files: [{ storagePath: 'originals/restored.txt' }] },
+      { id: 'r-ok', deletedAt: new Date(), files: [{ storagePath: 'originals/ok.txt' }] },
+    ]);
+    // 预读之后被并发恢复：deleteDeleted 不再命中
+    resourceRepo.deleteDeleted.mockImplementation(async (id: string) => (id === 'r-ok' ? 1 : 0));
+
+    await expect(
+      service.batchPermanentDelete(['r-missing', 'r-active', 'r-restored', 'r-ok']),
+    ).resolves.toEqual({
+      resourceIds: ['r-missing', 'r-active', 'r-restored', 'r-ok'],
+      deleted: 1,
+      deletedFiles: 1,
+      failed: 3,
+      failedResourceIds: ['r-missing', 'r-active', 'r-restored'],
+      results: [
+        { id: 'r-missing', deleted: false, deletedFiles: 0, reason: 'not_found' },
+        { id: 'r-active', deleted: false, deletedFiles: 0, reason: 'not_in_trash' },
+        { id: 'r-restored', deleted: false, deletedFiles: 0, reason: 'concurrently_changed' },
+        { id: 'r-ok', deleted: true, deletedFiles: 1 },
+      ],
+    });
+    // 只有真正删掉的资源参与文件清理，被跳过的资源文件不能被误删
+    expect(fileRepo.findStoragePathReferences).toHaveBeenCalledWith(['originals/ok.txt']);
+    expect(storage.delete).toHaveBeenCalledTimes(1);
+    expect(storage.delete).toHaveBeenCalledWith('originals/ok.txt');
+  });
+
+  it('counts a shared storage path once and attributes it to the first resource', async () => {
+    const { service, resourceRepo, storage } = createService();
+    resourceRepo.findWithFilesByIds.mockResolvedValue([
+      { id: 'r1', deletedAt: new Date(), files: [{ storagePath: 'shared/a.txt' }] },
+      { id: 'r2', deletedAt: new Date(), files: [{ storagePath: 'shared/a.txt' }] },
+    ]);
+    resourceRepo.deleteDeleted.mockResolvedValue(1);
+
+    const result = await service.batchPermanentDelete(['r1', 'r2']);
+
+    expect(result.deletedFiles).toBe(1);
+    expect(result.results).toEqual([
+      { id: 'r1', deleted: true, deletedFiles: 1 },
+      { id: 'r2', deleted: true, deletedFiles: 0 },
+    ]);
+    expect(storage.delete).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps deleting other resources when one record deletion throws', async () => {
+    const { service, resourceRepo, storage } = createService();
+    resourceRepo.findWithFilesByIds.mockResolvedValue([
+      { id: 'r1', deletedAt: new Date(), files: [{ storagePath: 'originals/a.txt' }] },
+      { id: 'r2', deletedAt: new Date(), files: [{ storagePath: 'originals/b.txt' }] },
+    ]);
+    resourceRepo.deleteDeleted.mockImplementation(async (id: string) => {
+      if (id === 'r1') throw new Error('db locked');
+      return 1;
+    });
+
+    const result = await service.batchPermanentDelete(['r1', 'r2']);
+
+    expect(result.deleted).toBe(1);
+    expect(result.failed).toBe(1);
+    expect(result.results).toEqual([
+      { id: 'r1', deleted: false, deletedFiles: 0, reason: 'error' },
+      { id: 'r2', deleted: true, deletedFiles: 1 },
+    ]);
+    // r1 的记录仍在，其文件不能删
+    expect(storage.delete).toHaveBeenCalledTimes(1);
+    expect(storage.delete).toHaveBeenCalledWith('originals/b.txt');
+  });
+
   it('empties trash by deleting records first, then their storage files', async () => {
     const { service, resourceRepo, storage } = createService();
     resourceRepo.findDeletedWithFiles.mockResolvedValue([
@@ -716,6 +816,51 @@ describe('ResourceService batch operations', () => {
       'r1',
       ProcessingStatus.processing,
     );
+  });
+});
+
+describe('ResourceService title update', () => {
+  it('persists an empty title so clients can fall back to the filename', async () => {
+    const { service, resourceRepo } = createService();
+    resourceRepo.findById.mockResolvedValue({ id: 'r1' });
+    resourceRepo.update.mockResolvedValue({ id: 'r1', title: '', sizeBytes: BigInt(10) });
+
+    await expect(service.update('r1', { title: '' })).resolves.toEqual({
+      id: 'r1',
+      title: '',
+      sizeBytes: '10',
+    });
+    expect(resourceRepo.update).toHaveBeenCalledWith('r1', { title: '' });
+  });
+
+  it('trims whitespace and stores a blank title when the value is only spaces', async () => {
+    const { service, resourceRepo } = createService();
+    resourceRepo.findById.mockResolvedValue({ id: 'r1' });
+    resourceRepo.update.mockResolvedValue({ id: 'r1', title: '', sizeBytes: BigInt(10) });
+
+    await service.update('r1', { title: '   ' });
+
+    expect(resourceRepo.update).toHaveBeenCalledWith('r1', { title: '' });
+  });
+
+  it('trims a non-empty title before writing', async () => {
+    const { service, resourceRepo } = createService();
+    resourceRepo.findById.mockResolvedValue({ id: 'r1' });
+    resourceRepo.update.mockResolvedValue({ id: 'r1', title: '新标题', sizeBytes: BigInt(10) });
+
+    await service.update('r1', { title: '  新标题  ' });
+
+    expect(resourceRepo.update).toHaveBeenCalledWith('r1', { title: '新标题' });
+  });
+
+  it('does not write title when the field is omitted', async () => {
+    const { service, resourceRepo } = createService();
+    resourceRepo.findById.mockResolvedValue({ id: 'r1' });
+    resourceRepo.update.mockResolvedValue({ id: 'r1', sizeBytes: BigInt(10) });
+
+    await service.update('r1', { description: 'note' });
+
+    expect(resourceRepo.update).toHaveBeenCalledWith('r1', { description: 'note' });
   });
 });
 
@@ -1183,6 +1328,117 @@ describe('ResourceService design media fallback', () => {
       kind: 'image',
       cacheKey: '"thumb-1"',
     });
+  });
+});
+
+describe('ResourceService catalog export', () => {
+  const createdAt = new Date('2026-03-01T00:00:00.000Z');
+
+  function row(overrides: Record<string, unknown> = {}) {
+    return {
+      title: '海报, "春"',
+      originalFilename: 'poster.png',
+      resourceType: 'image',
+      sizeBytes: BigInt(2048),
+      author: '张三',
+      source: '画册',
+      acquisitionMode: 'metadata_only',
+      createdAt,
+      category: { name: '插画' },
+      locators: [{ lastError: 'timeout' }],
+      ...overrides,
+    };
+  }
+
+  it('streams a CSV of the same filtered set without reading file bytes', async () => {
+    const { service, resourceRepo, searchService, storage } = createService();
+    const where = { deletedAt: { not: null }, resourceType: 'image' };
+    searchService.buildWhereClause.mockReturnValue(where);
+    searchService.buildOrderBy.mockReturnValue([{ title: 'asc' }, { id: 'asc' }]);
+    resourceRepo.count.mockResolvedValue(2);
+    resourceRepo.findCatalogBatch.mockResolvedValueOnce([
+      row(),
+      row({
+        title: '=公式',
+        originalFilename: 'note.txt',
+        resourceType: 'text',
+        sizeBytes: BigInt(0),
+        author: null,
+        source: null,
+        acquisitionMode: 'link_only',
+        category: null,
+        locators: [],
+      }),
+    ]);
+
+    const query = {
+      deletedOnly: true,
+      keyword: '春',
+      resourceType: 'image',
+      sizeRange: { min: 1024 },
+      sortBy: 'title',
+      sortOrder: 'asc',
+      page: 1,
+      pageSize: 20,
+    };
+    const exported = await service.openCatalogExport(query as never, 'csv');
+    const text = (await readStream(exported.stream)).toString('utf8');
+
+    expect(exported.total).toBe(2);
+    expect(searchService.buildWhereClause).toHaveBeenCalledWith(query);
+    expect(searchService.buildOrderBy).toHaveBeenCalledWith('title', 'asc');
+    expect(resourceRepo.findCatalogBatch).toHaveBeenCalledWith({
+      where,
+      orderBy: [{ title: 'asc' }, { id: 'asc' }],
+      skip: 0,
+      take: 500,
+    });
+    expect(storage.get).not.toHaveBeenCalled();
+    expect(storage.getStream).not.toHaveBeenCalled();
+    expect(text.charCodeAt(0)).toBe(0xfeff);
+    expect(text.slice(1).split('\n')).toEqual([
+      '标题,文件名,类型,大小,作者,来源,分类,获取方式,下载状态,创建时间',
+      '"海报, ""春""",poster.png,图片,2048,张三,画册,插画,远程元数据,下载失败,2026-03-01T00:00:00.000Z',
+      "'=公式,note.txt,文本,0,,,,链接,仅链接,2026-03-01T00:00:00.000Z",
+      '',
+    ]);
+  });
+
+  it('keeps fetching batches until the filtered set is exhausted', async () => {
+    const { service, resourceRepo, searchService } = createService();
+    searchService.buildWhereClause.mockReturnValue({ deletedAt: null });
+    searchService.buildOrderBy.mockReturnValue([{ createdAt: 'desc' }, { id: 'asc' }]);
+    resourceRepo.count.mockResolvedValue(501);
+    const full = Array.from({ length: 500 }, () =>
+      row({
+        acquisitionMode: 'local_upload',
+        locators: [],
+        category: null,
+        author: null,
+        source: null,
+      }),
+    );
+    resourceRepo.findCatalogBatch.mockResolvedValueOnce(full).mockResolvedValueOnce([
+      row({
+        title: '最后一条',
+        acquisitionMode: 'local_upload',
+        locators: [],
+        category: { name: '根' },
+      }),
+    ]);
+
+    const exported = await service.openCatalogExport({} as never, 'json');
+    const text = (await readStream(exported.stream)).toString('utf8');
+    const items = JSON.parse(text) as Array<{ 标题: string; 下载状态: string; 分类: string }>;
+
+    expect(exported.total).toBe(501);
+    expect(items).toHaveLength(501);
+    expect(items[0]).toMatchObject({ 下载状态: '已在本地', 分类: '' });
+    expect(items[500]).toMatchObject({ 标题: '最后一条', 分类: '根' });
+    expect(resourceRepo.findCatalogBatch).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ skip: 500, take: 500 }),
+    );
   });
 });
 

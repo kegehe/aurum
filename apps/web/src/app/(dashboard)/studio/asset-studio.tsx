@@ -168,19 +168,14 @@ export function AssetStudio({ assetId }: { assetId: string }) {
   );
 
   const dirty = useMemo(
-    () =>
-      Boolean(
-        asset?.files.some((file) => (files[file.path] ?? file.content) !== file.content),
-      ),
+    () => Boolean(asset?.files.some((file) => (files[file.path] ?? file.content) !== file.content)),
     [asset, files],
   );
 
   const draftDirty = useMemo(
     () =>
       Boolean(
-        session?.draft.files.some(
-          (file) => (files[file.path] ?? file.content) !== file.content,
-        ),
+        session?.draft.files.some((file) => (files[file.path] ?? file.content) !== file.content),
       ),
     [session, files],
   );
@@ -423,9 +418,7 @@ export function AssetStudio({ assetId }: { assetId: string }) {
       const created = await createStudioSession(asset.id);
       setSession(created);
       setCandidate(created.candidates[0] ?? null);
-      setFiles(
-        Object.fromEntries(created.draft.files.map((file) => [file.path, file.content])),
-      );
+      setFiles(Object.fromEntries(created.draft.files.map((file) => [file.path, file.content])));
       setPreview(await getStudioSessionPreview(created.id));
       const list = await listStudioSessions(asset.id);
       setSessions(list.items);
@@ -560,9 +553,7 @@ export function AssetStudio({ assetId }: { assetId: string }) {
         <PageHeader title={asset.name} description="旧格式资产" />
         <Card>
           <CardContent className="space-y-4 p-6">
-            <p className="text-sm text-muted-foreground">
-              旧格式资产目前只支持浏览和 JSON 导出。
-            </p>
+            <p className="text-sm text-muted-foreground">旧格式资产目前只支持浏览和 JSON 导出。</p>
             {asset.palette.length > 0 && (
               <div className="flex flex-wrap gap-2">
                 {asset.palette.map((color) => (
@@ -630,7 +621,8 @@ export function AssetStudio({ assetId }: { assetId: string }) {
               </div>
               <div className="flex gap-1 rounded-md border p-1">
                 {(['desktop', 'tablet', 'mobile'] as const).map((item) => {
-                  const Icon = item === 'desktop' ? Monitor : item === 'tablet' ? Tablet : Smartphone;
+                  const Icon =
+                    item === 'desktop' ? Monitor : item === 'tablet' ? Tablet : Smartphone;
                   return (
                     <Button
                       key={item}
@@ -697,9 +689,7 @@ export function AssetStudio({ assetId }: { assetId: string }) {
                   </Button>
                 ))}
               </div>
-              <p className="text-xs text-muted-foreground">
-                {currentFile?.target ?? activePath}
-              </p>
+              <p className="text-xs text-muted-foreground">{currentFile?.target ?? activePath}</p>
               <Textarea
                 value={activeContent}
                 onChange={(event) =>
@@ -936,8 +926,7 @@ export function AssetStudio({ assetId }: { assetId: string }) {
                               const hunks = diffHunks(file.before, file.after);
                               const added = hunks.reduce(
                                 (total, hunk) =>
-                                  total +
-                                  hunk.lines.filter((line) => line.type === 'add').length,
+                                  total + hunk.lines.filter((line) => line.type === 'add').length,
                                 0,
                               );
                               const removed = hunks.reduce(
@@ -966,8 +955,8 @@ export function AssetStudio({ assetId }: { assetId: string }) {
                                           className="mb-2 last:mb-0"
                                         >
                                           <div className="text-muted-foreground">
-                                            @@ -{hunk.beforeStart},{hunk.beforeCount} +{hunk.afterStart},
-                                            {hunk.afterCount} @@
+                                            @@ -{hunk.beforeStart},{hunk.beforeCount} +
+                                            {hunk.afterStart},{hunk.afterCount} @@
                                           </div>
                                           {hunk.lines.map((line, lineIndex) => (
                                             <div
@@ -1062,11 +1051,7 @@ export function AssetStudio({ assetId }: { assetId: string }) {
                     spellCheck={false}
                   />
                   {chatBusy ? (
-                    <Button
-                      variant="outline"
-                      className="w-full gap-2"
-                      onClick={stopChat}
-                    >
+                    <Button variant="outline" className="w-full gap-2" onClick={stopChat}>
                       <XCircle className="h-4 w-4" />
                       停止生成
                     </Button>
@@ -1101,7 +1086,8 @@ export function AssetStudio({ assetId }: { assetId: string }) {
                     <div className="min-w-0">
                       <p className="text-xs font-medium">#{snapshot.revision}</p>
                       <p className="text-[10px] text-muted-foreground">
-                        {new Date(snapshot.createdAt).toLocaleString('zh-CN')} · {snapshot.fileCount} 个文件
+                        {new Date(snapshot.createdAt).toLocaleString('zh-CN')} ·{' '}
+                        {snapshot.fileCount} 个文件
                       </p>
                     </div>
                     <Button

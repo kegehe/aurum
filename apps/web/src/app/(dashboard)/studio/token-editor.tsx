@@ -20,11 +20,7 @@ import {
   type TokenContrastReport,
   type TokenDependent,
 } from '@/lib/api/assets';
-import {
-  collectColorTokens,
-  colorInputValue,
-  setColorTokenValue,
-} from '@/lib/token-colors';
+import { collectColorTokens, colorInputValue, setColorTokenValue } from '@/lib/token-colors';
 
 export function TokenEditor({
   asset,
@@ -33,10 +29,7 @@ export function TokenEditor({
   asset: AssetDetail;
   onSaved?: (asset: AssetDetail) => void;
 }) {
-  const initial = useMemo(
-    () => JSON.stringify(asset.content ?? {}, null, 2),
-    [asset.content],
-  );
+  const initial = useMemo(() => JSON.stringify(asset.content ?? {}, null, 2), [asset.content]);
   const [text, setText] = useState(initial);
   const paletteKind =
     asset.kind === 'theme' || asset.kind === 'foundation' || asset.kind === 'style_pack';
@@ -213,80 +206,82 @@ export function TokenEditor({
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">
         <div className="space-y-4">
           {(paletteKind || colorTokens.length > 0) && (
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">颜色 Token</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-2">
-              {colorTokens.length === 0 ? (
-                <p className="text-xs text-muted-foreground">
-                  当前 JSON 里没有 color token，或 JSON 还无法解析。
-                </p>
-              ) : (
-                colorTokens.map((token) => {
-                  const hex = colorInputValue(token.value);
-                  return (
-                    <div
-                      key={token.path}
-                      className="flex items-center gap-2 rounded-md border p-2"
-                    >
-                      <input
-                        type="color"
-                        value={hex ?? '#000000'}
-                        disabled={!hex}
-                        onChange={(event) => updateColor(token.path, event.target.value)}
-                        className="h-8 w-10 shrink-0 cursor-pointer rounded border border-input bg-transparent p-0.5 disabled:cursor-not-allowed disabled:opacity-40"
-                        aria-label={`${token.path} 颜色`}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate font-mono text-[10px] text-muted-foreground">
-                          {token.path}
-                        </p>
-                        <Input
-                          value={token.value}
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">颜色 Token</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-2">
+                {colorTokens.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    当前 JSON 里没有 color token，或 JSON 还无法解析。
+                  </p>
+                ) : (
+                  colorTokens.map((token) => {
+                    const hex = colorInputValue(token.value);
+                    return (
+                      <div
+                        key={token.path}
+                        className="flex items-center gap-2 rounded-md border p-2"
+                      >
+                        <input
+                          type="color"
+                          value={hex ?? '#000000'}
+                          disabled={!hex}
                           onChange={(event) => updateColor(token.path, event.target.value)}
-                          className="mt-1 h-7 font-mono text-[11px]"
+                          className="h-8 w-10 shrink-0 cursor-pointer rounded border border-input bg-transparent p-0.5 disabled:cursor-not-allowed disabled:opacity-40"
+                          aria-label={`${token.path} 颜色`}
                         />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate font-mono text-[10px] text-muted-foreground">
+                            {token.path}
+                          </p>
+                          <Input
+                            value={token.value}
+                            onChange={(event) => updateColor(token.path, event.target.value)}
+                            className="mt-1 h-7 font-mono text-[11px]"
+                          />
+                        </div>
                       </div>
-                    </div>
-                  );
-                })
-              )}
-            </CardContent>
-          </Card>
+                    );
+                  })
+                )}
+              </CardContent>
+            </Card>
           )}
 
           <Card>
-          <CardHeader className="flex flex-row items-center justify-between gap-2">
-            <CardTitle className="text-base">{paletteKind ? 'Token JSON' : '内容 JSON'}</CardTitle>
-            {dirty && <Badge variant="outline">未保存</Badge>}
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <Textarea
-              value={text}
-              onChange={(event) => setText(event.target.value)}
-              className="min-h-[560px] font-mono text-xs leading-relaxed"
-              spellCheck={false}
-            />
-            {error && (
-              <p className="rounded-md border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
-                {error}
-              </p>
-            )}
-            <div className="flex flex-wrap items-center gap-2">
-              <Input
-                value={summary}
-                onChange={(event) => setSummary(event.target.value)}
-                className="h-8 w-56 text-xs"
-                placeholder="版本说明"
+            <CardHeader className="flex flex-row items-center justify-between gap-2">
+              <CardTitle className="text-base">
+                {paletteKind ? 'Token JSON' : '内容 JSON'}
+              </CardTitle>
+              {dirty && <Badge variant="outline">未保存</Badge>}
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <Textarea
+                value={text}
+                onChange={(event) => setText(event.target.value)}
+                className="min-h-[560px] font-mono text-xs leading-relaxed"
+                spellCheck={false}
               />
-              <p className="text-[11px] text-muted-foreground">
-                {paletteKind
-                  ? '保存后会校验 tokenSchemaVersion、token 类型、别名和目标存在性。'
-                  : '保存后会按这类资产的结构校验内容。'}
-              </p>
-            </div>
-          </CardContent>
+              {error && (
+                <p className="rounded-md border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
+                  {error}
+                </p>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  value={summary}
+                  onChange={(event) => setSummary(event.target.value)}
+                  className="h-8 w-56 text-xs"
+                  placeholder="版本说明"
+                />
+                <p className="text-[11px] text-muted-foreground">
+                  {paletteKind
+                    ? '保存后会校验 tokenSchemaVersion、token 类型、别名和目标存在性。'
+                    : '保存后会按这类资产的结构校验内容。'}
+                </p>
+              </div>
+            </CardContent>
           </Card>
         </div>
 
@@ -318,141 +313,145 @@ export function TokenEditor({
           </Card>
 
           {paletteKind && (
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-base">
-                <Sparkles className="h-4 w-4" />
-                AI 修改
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-2">
-              <Textarea
-                value={aiInput}
-                onChange={(event) => setAiInput(event.target.value)}
-                placeholder="例如：把主色改深一点，保证按钮文字对比度"
-                className="min-h-20 text-xs"
-              />
-              <Button
-                size="sm"
-                className="w-full gap-2"
-                onClick={() => void runAi()}
-                disabled={aiBusy || aiInput.trim().length < 2}
-              >
-                {aiBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-                生成 Token 修改
-              </Button>
-              {aiSummary && <p className="text-[11px] text-muted-foreground">{aiSummary}</p>}
-            </CardContent>
-          </Card>
-          )}
-
-          {paletteKind && (
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between gap-2">
-              <CardTitle className="text-base">对比度</CardTitle>
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-7 px-2 text-[10px]"
-                onClick={() => void runContrast()}
-                disabled={aiBusy}
-              >
-                检查
-              </Button>
-            </CardHeader>
-            <CardContent className="space-y-2">
-              {contrast ? (
-                <>
-                  <Badge
-                    variant={contrast.status === 'fail' ? 'destructive' : 'outline'}
-                    className={contrast.status === 'pass' ? 'text-emerald-600' : ''}
-                  >
-                    {contrast.status === 'pass'
-                      ? '通过'
-                      : contrast.status === 'fail'
-                        ? '不通过'
-                        : '无法判定'}
-                  </Badge>
-                  {contrast.checks.length === 0 && (
-                    <p className="text-[11px] text-muted-foreground">没有可检查的语义颜色对。</p>
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <Sparkles className="h-4 w-4" />
+                  AI 修改
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-2">
+                <Textarea
+                  value={aiInput}
+                  onChange={(event) => setAiInput(event.target.value)}
+                  placeholder="例如：把主色改深一点，保证按钮文字对比度"
+                  className="min-h-20 text-xs"
+                />
+                <Button
+                  size="sm"
+                  className="w-full gap-2"
+                  onClick={() => void runAi()}
+                  disabled={aiBusy || aiInput.trim().length < 2}
+                >
+                  {aiBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
                   )}
-                  {contrast.checks.map((check) => (
-                    <div key={check.name} className="space-y-1 border-t pt-2 text-[11px]">
-                      <div className="flex items-center justify-between gap-2">
-                        <span>{check.name}</span>
-                        <span
-                          className={
-                            check.verdict.status === 'fail'
-                              ? 'text-destructive'
-                              : check.verdict.status === 'pass'
-                                ? 'text-emerald-600'
-                                : 'text-muted-foreground'
-                          }
-                        >
-                          {typeof check.verdict.ratio === 'number'
-                            ? `${check.verdict.ratio.toFixed(2)}:1`
-                            : '无法判定'}
-                        </span>
-                      </div>
-                      <p className="font-mono text-[10px] text-muted-foreground">
-                        {check.foregroundValue} on {check.backgroundValue}
-                      </p>
-                    </div>
-                  ))}
-                </>
-              ) : (
-                <p className="text-xs text-muted-foreground">
-                  检查正文/页面、正文/表面、按钮文字/主色、次要文字/表面四组颜色。
-                </p>
-              )}
-            </CardContent>
-          </Card>
+                  生成 Token 修改
+                </Button>
+                {aiSummary && <p className="text-[11px] text-muted-foreground">{aiSummary}</p>}
+              </CardContent>
+            </Card>
           )}
 
           {paletteKind && (
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between gap-2">
-              <CardTitle className="text-base">依赖资产</CardTitle>
-              {dependents.some((item) => item.outdated) && (
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between gap-2">
+                <CardTitle className="text-base">对比度</CardTitle>
                 <Button
                   variant="outline"
                   size="sm"
                   className="h-7 px-2 text-[10px]"
-                  onClick={() => void rebuild()}
-                  disabled={dependentsBusy}
+                  onClick={() => void runContrast()}
+                  disabled={aiBusy}
                 >
-                  {dependentsBusy ? '同步中…' : '同步旧依赖'}
+                  检查
                 </Button>
-              )}
-            </CardHeader>
-            <CardContent className="space-y-2">
-              {dependents.length === 0 ? (
-                <p className="text-xs text-muted-foreground">
-                  还没有组件/布局钉住这个 Token 版本。
-                </p>
-              ) : (
-                dependents.map((item) => (
-                  <div
-                    key={item.documentId}
-                    className="flex items-center justify-between gap-2 border-b pb-2 last:border-0 last:pb-0"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate text-xs font-medium">{item.name}</p>
-                      <p className="text-[10px] text-muted-foreground">
-                        {item.kind} · v{item.versionNumber}
-                      </p>
-                    </div>
+              </CardHeader>
+              <CardContent className="space-y-2">
+                {contrast ? (
+                  <>
                     <Badge
-                      variant={item.outdated ? 'outline' : 'secondary'}
-                      className="shrink-0 text-[10px]"
+                      variant={contrast.status === 'fail' ? 'destructive' : 'outline'}
+                      className={contrast.status === 'pass' ? 'text-emerald-600' : ''}
                     >
-                      {item.outdated ? '旧 Token' : '当前'}
+                      {contrast.status === 'pass'
+                        ? '通过'
+                        : contrast.status === 'fail'
+                          ? '不通过'
+                          : '无法判定'}
                     </Badge>
-                  </div>
-                ))
-              )}
-            </CardContent>
-          </Card>
+                    {contrast.checks.length === 0 && (
+                      <p className="text-[11px] text-muted-foreground">没有可检查的语义颜色对。</p>
+                    )}
+                    {contrast.checks.map((check) => (
+                      <div key={check.name} className="space-y-1 border-t pt-2 text-[11px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span>{check.name}</span>
+                          <span
+                            className={
+                              check.verdict.status === 'fail'
+                                ? 'text-destructive'
+                                : check.verdict.status === 'pass'
+                                  ? 'text-emerald-600'
+                                  : 'text-muted-foreground'
+                            }
+                          >
+                            {typeof check.verdict.ratio === 'number'
+                              ? `${check.verdict.ratio.toFixed(2)}:1`
+                              : '无法判定'}
+                          </span>
+                        </div>
+                        <p className="font-mono text-[10px] text-muted-foreground">
+                          {check.foregroundValue} on {check.backgroundValue}
+                        </p>
+                      </div>
+                    ))}
+                  </>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    检查正文/页面、正文/表面、按钮文字/主色、次要文字/表面四组颜色。
+                  </p>
+                )}
+              </CardContent>
+            </Card>
+          )}
+
+          {paletteKind && (
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between gap-2">
+                <CardTitle className="text-base">依赖资产</CardTitle>
+                {dependents.some((item) => item.outdated) && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-7 px-2 text-[10px]"
+                    onClick={() => void rebuild()}
+                    disabled={dependentsBusy}
+                  >
+                    {dependentsBusy ? '同步中…' : '同步旧依赖'}
+                  </Button>
+                )}
+              </CardHeader>
+              <CardContent className="space-y-2">
+                {dependents.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    还没有组件/布局钉住这个 Token 版本。
+                  </p>
+                ) : (
+                  dependents.map((item) => (
+                    <div
+                      key={item.documentId}
+                      className="flex items-center justify-between gap-2 border-b pb-2 last:border-0 last:pb-0"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-medium">{item.name}</p>
+                        <p className="text-[10px] text-muted-foreground">
+                          {item.kind} · v{item.versionNumber}
+                        </p>
+                      </div>
+                      <Badge
+                        variant={item.outdated ? 'outline' : 'secondary'}
+                        className="shrink-0 text-[10px]"
+                      >
+                        {item.outdated ? '旧 Token' : '当前'}
+                      </Badge>
+                    </div>
+                  ))
+                )}
+              </CardContent>
+            </Card>
           )}
 
           <Card>

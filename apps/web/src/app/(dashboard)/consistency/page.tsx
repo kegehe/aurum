@@ -114,7 +114,7 @@ function ReportContent({ report, stale }: { report: StorageConsistencyReport; st
     {
       label: '数据库记录',
       value: report.databaseFileCount,
-      hint: 'resourceFile 表中的文件数',
+      hint: 'resourceFile 与设计产物引用数',
       icon: Database,
       tone: 'bg-blue-100 text-blue-600',
     },
@@ -199,7 +199,7 @@ function ReportContent({ report, stale }: { report: StorageConsistencyReport; st
           />
           <IssueSection
             title="孤儿文件"
-            description="存储中存在文件，但数据库没有对应记录。已排除 temp/ 与设计渲染产物。"
+            description="存储中存在文件，但数据库没有对应记录（含设计渲染产物）。已排除 temp/ 上传中转。"
             items={orphan}
             icon={FileWarning}
             badgeVariant="warning"

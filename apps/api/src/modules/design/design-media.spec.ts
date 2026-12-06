@@ -35,7 +35,7 @@ const imageMedia = {
 
 describe('validateMediaDescriptor', () => {
   it('fills safe defaults and keeps dimensions', () => {
-    expect(validateMediaDescriptor((content().media as JsonRecord))).toEqual({
+    expect(validateMediaDescriptor(content().media as JsonRecord)).toEqual({
       resourceId: RESOURCE_ID,
       kind: 'image',
       alt: '示例图片',
@@ -92,7 +92,9 @@ describe('safeMediaAlt', () => {
   it('truncates by code points so emoji are not split', () => {
     const value = safeMediaAlt('😀'.repeat(400));
     expect(Array.from(value)).toHaveLength(300);
-    expect(value).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+    expect(value).not.toMatch(
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
+    );
   });
 });
 

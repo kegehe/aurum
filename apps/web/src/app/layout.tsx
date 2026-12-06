@@ -11,11 +11,7 @@ export const metadata: Metadata = {
   description: 'Aurum · 多类型资源管理平台',
 };
 
-export default function RootLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="zh-CN" suppressHydrationWarning>
       <body className="font-sans antialiased">

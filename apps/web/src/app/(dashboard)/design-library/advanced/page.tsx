@@ -2,17 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import {
-  Check,
-  ClipboardList,
-  Copy,
-  ImagePlus,
-  Loader2,
-  RefreshCw,
-  Save,
-  Sparkles,
-  X,
-} from 'lucide-react';
+import { Check, Copy, ImagePlus, Loader2, RefreshCw, Save, Sparkles, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -20,7 +10,13 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { PageHeader } from '@/components/shared/page-header';
+import { PublishTaskNotice } from '@/components/design/publish-task-notice';
 import { cn } from '@/lib/utils';
+import {
+  clearDesignPublishTask,
+  readDesignPublishTask,
+  rememberDesignPublishTask,
+} from '@/lib/design-publish-task';
 import { analyzeStyle } from '@/lib/api/style';
 import {
   composeDesignGenerate,
@@ -57,7 +53,7 @@ const CATEGORIES: CategorySpec[] = [
 ];
 
 const POLL_MS = 1_500;
-/** 约两分钟。超时不是失败——产物仍然在审核台里，只是这一轮不继续等。 */
+/** 约两分钟。超时不是失败——产物已经在后台入库，只是这一轮不继续等。 */
 const POLL_LIMIT = 80;
 
 interface Proposal {
@@ -96,7 +92,7 @@ type PollResult = { status: 'done'; task: DesignTask } | { status: 'pending' };
 
 /**
  * 超时不是失败：任务仍在后台跑，产物也已经入库。
- * 返回 pending 让调用方提示"稍后到审核台看"，而不是报一句误导性的"保存失败"。
+ * 返回 pending 让调用方提示"稍后到资产库看"，而不是报一句误导性的"保存失败"。
  */
 async function pollTask(taskId: string): Promise<PollResult> {
   for (let attempt = 0; attempt < POLL_LIMIT; attempt += 1) {
@@ -282,7 +278,7 @@ export default function DesignWizardPage() {
     // 文档已存在但还没发布：多半是上一轮轮询超时、后台仍在渲染。
     // 再发一次会撞 slug 冲突，这里直接引导去看结果。
     if (existing) {
-      toast.info(`配色「${recipe.name}」已经创建过，渲染可能还在后台进行，可到审核台查看`);
+      toast.info(`配色「${recipe.name}」已经创建过，渲染可能还在后台进行，可到资产库查看`);
       await refresh();
       return;
     }
@@ -300,9 +296,11 @@ export default function DesignWizardPage() {
         toast.error(gateText(result.gate));
         return;
       }
-      const polled = result.taskId ? await pollTask(result.taskId) : null;
+      const taskId = result.taskId;
+      if (taskId) rememberDesignPublishTask({ taskId, name: recipe.name });
+      const polled = taskId ? await pollTask(taskId) : null;
       if (polled?.status === 'pending') {
-        toast.info(`配色「${recipe.name}」已创建，渲染仍在后台进行，稍后可在审核台查看`);
+        toast.info(`配色「${recipe.name}」已创建，渲染仍在后台进行，稍后可在资产库查看`);
         await refresh();
         return;
       }
@@ -311,6 +309,7 @@ export default function DesignWizardPage() {
         toast.error(task.errorMessage ?? '配色发布失败');
         return;
       }
+      if (taskId && readDesignPublishTask()?.taskId === taskId) clearDesignPublishTask();
       toast.success(`配色「${recipe.name}」已就绪`);
       await refresh(result.documentId);
     } catch (error) {
@@ -423,7 +422,7 @@ export default function DesignWizardPage() {
     const conflict = documents.find((item) => item.slug === slug.trim());
     if (conflict) {
       toast.error(
-        `标识「${slug.trim()}」已被「${conflict.name}」使用；换一个标识，或到审核台查看上一次的结果`,
+        `标识「${slug.trim()}」已被「${conflict.name}」使用；换一个标识，或到资产库查看上一次的结果`,
       );
       return;
     }
@@ -442,9 +441,11 @@ export default function DesignWizardPage() {
         setBlocked(result.gate ?? null);
         return;
       }
-      const polled = result.taskId ? await pollTask(result.taskId) : null;
+      const taskId = result.taskId;
+      if (taskId) rememberDesignPublishTask({ taskId, name: name.trim() });
+      const polled = taskId ? await pollTask(taskId) : null;
       if (polled?.status === 'pending') {
-        toast.info('已提交发布，渲染仍在后台进行；完成后可在审核台查看');
+        toast.info('已提交发布，渲染仍在后台进行；完成后可在资产库查看');
         await refresh();
         return;
       }
@@ -453,6 +454,7 @@ export default function DesignWizardPage() {
         toast.error(task.errorMessage ?? '渲染或发布失败');
         return;
       }
+      if (taskId && readDesignPublishTask()?.taskId === taskId) clearDesignPublishTask();
       setPublished(true);
       toast.success('已发布');
       await refresh();
@@ -488,13 +490,9 @@ export default function DesignWizardPage() {
             一句话生成
           </Button>
         </Link>
-        <Link href="/design-library/review">
-          <Button variant="outline" className="gap-2">
-            <ClipboardList className="h-4 w-4" />
-            审核台
-          </Button>
-        </Link>
       </PageHeader>
+
+      <PublishTaskNotice />
 
       {/* 第 1 步：配色 */}
       <section className="space-y-3 rounded-md border p-4">
@@ -795,7 +793,7 @@ export default function DesignWizardPage() {
                   <div className="flex items-center gap-2 rounded border border-emerald-300 bg-emerald-50 p-2.5">
                     <Check className="h-4 w-4 text-emerald-700" />
                     <p className="text-xs text-emerald-900">
-                      已发布。可以「复制 CSS」贴到项目里，或者到审核台看历史版本。
+                      已发布。可以「复制 CSS」贴到项目里，或者到资产库看历史版本。
                     </p>
                   </div>
                 )}

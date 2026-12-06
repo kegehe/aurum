@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { toast } from 'sonner';
 import { Trash2, RotateCcw } from 'lucide-react';
+import { ExportCatalogButton } from '@/components/shared/export-catalog-button';
 import { PageHeader } from '@/components/shared/page-header';
 import { ResourceGrid } from '@/components/shared/resource-grid';
 import { LoadingState } from '@/components/shared/loading-state';
@@ -24,6 +25,7 @@ import {
   permanentDeleteResource,
   restoreResource,
   batchRestoreResources,
+  batchPermanentDeleteResources,
 } from '@/lib/api/resources';
 import { formatByteString, formatNumber } from '@/lib/format';
 import type { EmptyTrashProgress, ResourceListItem, TrashStats } from '@/lib/types';
@@ -41,6 +43,8 @@ export default function TrashPage() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [restoring, setRestoring] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<ResourceListItem | null>(null);
+  const [batchDeleting, setBatchDeleting] = useState(false);
+  const [batchDeleteConfirmOpen, setBatchDeleteConfirmOpen] = useState(false);
   const [emptyConfirmOpen, setEmptyConfirmOpen] = useState(false);
   const [emptying, setEmptying] = useState(false);
   const [emptyProgress, setEmptyProgress] = useState<EmptyTrashProgress | null>(null);
@@ -53,6 +57,9 @@ export default function TrashPage() {
 
   /** 清空进行中的同步标记：state 更新是异步的，双击可能在重渲染前发出第二个请求 */
   const emptyingRef = useRef(false);
+
+  /** 批量彻底删除进行中的同步标记，作用同上 */
+  const batchDeletingRef = useRef(false);
 
   /** 进度更新节流时间戳：服务端按资源逐条推送（回收站可能有上千条），每条都 setState 会带动整页重渲染 */
   const lastProgressAtRef = useRef(0);
@@ -106,6 +113,8 @@ export default function TrashPage() {
 
   const handleRestore = useCallback(
     async (id: string) => {
+      // 批量操作进行中不接受单条操作，避免与批量请求互相干扰
+      if (batchDeletingRef.current || emptyingRef.current) return;
       try {
         await restoreResource(id);
         toast.success('资源已恢复');
@@ -128,6 +137,7 @@ export default function TrashPage() {
   // 传给卡片的回调必须稳定，否则 selectedIds 一变 100 张卡片全部重渲染。
   const handleCardDelete = useCallback(
     (id: string) => {
+      if (batchDeletingRef.current || emptyingRef.current) return;
       const target = resources.find((item) => item.id === id);
       if (target) setDeleteTarget(target);
     },
@@ -135,7 +145,7 @@ export default function TrashPage() {
   );
 
   const handlePermanentDelete = async () => {
-    if (!deleteTarget) return;
+    if (!deleteTarget || batchDeletingRef.current || emptyingRef.current) return;
     try {
       const result = await permanentDeleteResource(deleteTarget.id);
       if (result.deleted) {
@@ -176,7 +186,7 @@ export default function TrashPage() {
    * 删除不可撤销，弹窗不可关闭；结束后统一提示资源/文件数量。
    */
   const handleEmptyTrash = async () => {
-    if (emptyingRef.current) return;
+    if (emptyingRef.current || batchDeletingRef.current) return;
     emptyingRef.current = true;
     setEmptyConfirmOpen(false);
     setSelectedIds(new Set());
@@ -212,7 +222,7 @@ export default function TrashPage() {
 
   const handleBatchRestore = async () => {
     // 防止快速双击/重复点击：第二次请求会因资源已被恢复而误报"恢复失败"
-    if (restoring) return;
+    if (restoring || batchDeletingRef.current || emptyingRef.current) return;
     const ids = Array.from(selectedIds);
     if (ids.length === 0) return;
     setRestoring(true);
@@ -246,6 +256,71 @@ export default function TrashPage() {
     }
   };
 
+  /**
+   * 批量彻底删除选中资源：后端逐条返回结果，成功的从列表/选中中移除；
+   * 已不存在、已不在回收站或并发恢复的 id 也从选中中移除，避免留下一张
+   * 页面上不存在的“幽灵选中”；只有删除报错（记录可能仍在回收站）才保留，
+   * 便于用户重试。
+   */
+  const handleBatchPermanentDelete = async () => {
+    if (batchDeletingRef.current || emptyingRef.current || restoring) return;
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+    batchDeletingRef.current = true;
+    setBatchDeleting(true);
+    setBatchDeleteConfirmOpen(false);
+    try {
+      const result = await batchPermanentDeleteResources(ids);
+      const deletedIds = new Set(
+        result.results.filter((item) => item.deleted).map((item) => item.id),
+      );
+      // 仅 reason:'error' 表示资源可能仍在回收站；其余跳过原因说明它已不可删除
+      const removableIds = new Set(
+        result.results
+          .filter((item) => item.deleted || item.reason !== 'error')
+          .map((item) => item.id),
+      );
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of removableIds) next.delete(id);
+        return next;
+      });
+      // 先本地移除再静默刷新，避免列表整体卸载导致滚动位置丢失
+      setResources((prev) => prev.filter((item) => !deletedIds.has(item.id)));
+      setTotal((prev) => Math.max(0, prev - deletedIds.size));
+      const errorCount = result.results.filter((item) => item.reason === 'error').length;
+      const staleCount = result.failed - errorCount;
+      const failureDetail = [
+        errorCount > 0 ? `${errorCount} 个资源删除失败（已保留选中，可重试）` : '',
+        staleCount > 0 ? `${staleCount} 个资源已被恢复或删除` : '',
+      ]
+        .filter(Boolean)
+        .join('；');
+      if (result.failed > 0) {
+        if (result.deleted === 0) {
+          toast.error(`批量彻底删除未完成：${failureDetail}`);
+        } else {
+          toast.warning(
+            `已彻底删除 ${result.deleted} 个资源、清理 ${result.deletedFiles} 个文件；` +
+              failureDetail,
+          );
+        }
+      } else {
+        toast.success(
+          `已彻底删除 ${result.deleted} 个资源，清理 ${result.deletedFiles} 个文件`,
+        );
+      }
+      await fetchTrash({ silent: true });
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : '批量彻底删除失败');
+      // 可能已删除部分资源：静默刷新，保证页面与后端一致
+      await fetchTrash({ silent: true });
+    } finally {
+      batchDeletingRef.current = false;
+      setBatchDeleting(false);
+    }
+  };
+
   const emptyPercent =
     emptyProgress && emptyProgress.totalResources > 0
       ? Math.min(
@@ -264,16 +339,33 @@ export default function TrashPage() {
     <div>
       <PageHeader title="回收站" description="已删除的资源">
         <div className="flex flex-wrap gap-2">
+          <ExportCatalogButton
+            params={{ deletedOnly: true }}
+            total={total}
+            disabled={loading || emptying || batchDeleting}
+          />
           {selectedIds.size > 0 && (
             <Button
               variant="outline"
               size="sm"
               className="gap-1"
               onClick={handleBatchRestore}
-              disabled={restoring || emptying}
+              disabled={restoring || emptying || batchDeleting}
             >
               <RotateCcw className="h-4 w-4" />
               {restoring ? '恢复中…' : `批量恢复 (${selectedIds.size})`}
+            </Button>
+          )}
+          {selectedIds.size > 0 && (
+            <Button
+              variant="destructive"
+              size="sm"
+              className="gap-1"
+              onClick={() => setBatchDeleteConfirmOpen(true)}
+              disabled={restoring || emptying || batchDeleting}
+            >
+              <Trash2 className="h-4 w-4" />
+              {batchDeleting ? '删除中…' : `批量彻底删除 (${selectedIds.size})`}
             </Button>
           )}
           {(stats?.resourceCount ?? total) > 0 && (
@@ -282,7 +374,7 @@ export default function TrashPage() {
               size="sm"
               className="gap-1"
               onClick={() => setEmptyConfirmOpen(true)}
-              disabled={emptying}
+              disabled={emptying || batchDeleting}
             >
               <Trash2 className="h-4 w-4" />
               清空回收站
@@ -356,7 +448,7 @@ export default function TrashPage() {
           <Button
             variant="outline"
             size="sm"
-            disabled={page <= 1}
+            disabled={page <= 1 || batchDeleting || emptying}
             onClick={() => setPage((p) => Math.max(1, p - 1))}
           >
             上一页
@@ -367,7 +459,7 @@ export default function TrashPage() {
           <Button
             variant="outline"
             size="sm"
-            disabled={page >= totalPages}
+            disabled={page >= totalPages || batchDeleting || emptying}
             onClick={() => setPage((p) => p + 1)}
           >
             下一页
@@ -385,6 +477,16 @@ export default function TrashPage() {
         variant="destructive"
         confirmLabel="彻底删除"
         onConfirm={handlePermanentDelete}
+      />
+
+      <ConfirmDialog
+        open={batchDeleteConfirmOpen}
+        onOpenChange={setBatchDeleteConfirmOpen}
+        title="批量彻底删除"
+        description={`将彻底删除选中的 ${selectedIds.size} 个资源及其磁盘文件，此操作不可撤销。`}
+        variant="destructive"
+        confirmLabel="彻底删除选中资源"
+        onConfirm={handleBatchPermanentDelete}
       />
 
       <ConfirmDialog

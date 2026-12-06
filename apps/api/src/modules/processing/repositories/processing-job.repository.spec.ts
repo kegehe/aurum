@@ -28,10 +28,7 @@ describe('ProcessingJobRepository recovery helpers', () => {
       where: {
         status: JobStatus.processing,
         id: { gt: 'job-1' },
-        OR: [
-          { updatedAt: { lte: noHeartbeatBefore } },
-          { startedAt: { lte: startedBefore } },
-        ],
+        OR: [{ updatedAt: { lte: noHeartbeatBefore } }, { startedAt: { lte: startedBefore } }],
       },
       orderBy: { id: 'asc' },
       take: 200,
@@ -173,9 +170,7 @@ describe('ProcessingJobRepository recovery helpers', () => {
     const { repository, prisma } = createRepository();
     const startedAt = new Date('2026-01-01T00:00:00Z');
 
-    await expect(
-      repository.failIfProcessing('job-1', 'boom', startedAt),
-    ).resolves.toBe(true);
+    await expect(repository.failIfProcessing('job-1', 'boom', startedAt)).resolves.toBe(true);
 
     expect(prisma.processingJob.updateMany).toHaveBeenCalledWith({
       where: { id: 'job-1', status: JobStatus.processing, startedAt },

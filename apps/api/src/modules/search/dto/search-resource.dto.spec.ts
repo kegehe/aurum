@@ -36,6 +36,37 @@ describe('SearchResourceDto', () => {
     await expect(validate(dto)).resolves.toHaveLength(0);
   });
 
+  it('把查询串里的 duplicateOnly 转成布尔值，并通过 whitelist 校验', async () => {
+    const parse = (value: unknown) =>
+      plainToInstance(
+        SearchResourceDto,
+        { duplicateOnly: value },
+        { enableImplicitConversion: true },
+      );
+
+    // 与 main.ts 的 ValidationPipe 一致：whitelist 会剥掉没有装饰器的字段，
+    // duplicateOnly 必须在校验后仍然存在，否则筛选会静默失效。
+    const enabled = parse('true');
+    await expect(validate(enabled, { whitelist: true })).resolves.toHaveLength(0);
+    expect(enabled.duplicateOnly).toBe(true);
+
+    // enableImplicitConversion 会先把字符串转成 Boolean('false') === true，
+    // 因此 DTO 必须固定 @Type(() => String)，否则关闭参数反而会打开筛选。
+    const disabled = parse('false');
+    await expect(validate(disabled, { whitelist: true })).resolves.toHaveLength(0);
+    expect(disabled.duplicateOnly).toBe(false);
+  });
+
+  it('duplicateOnly 只接受 true/false，非法值交给校验拒绝', async () => {
+    const dto = plainToInstance(
+      SearchResourceDto,
+      { duplicateOnly: 'maybe' },
+      { enableImplicitConversion: true },
+    );
+    const errors = await validate(dto, { whitelist: true });
+    expect(errors.map((error) => error.property)).toContain('duplicateOnly');
+  });
+
   it('拒绝非法日期与负数大小', async () => {
     const errors = await validate(
       plainToInstance(

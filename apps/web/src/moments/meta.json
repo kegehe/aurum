@@ -1,0 +1,590 @@
+{
+  "source": "UI Moments · 36 Animations（@guanmo_ai 微交互合集第 4 期，12s / 1080×1350）",
+  "palette": {
+    "page": "#080808",
+    "card": "#101010",
+    "border": "rgba(255,255,255,0.09)",
+    "ink": "#f2f2f2",
+    "inkSoft": "#d6d6d6",
+    "inkDim": "#8a8a8a",
+    "track": "#2a2a2a"
+  },
+  "moments": [
+    {
+      "id": "bars-fade",
+      "no": "01",
+      "name": "Bars Fade",
+      "zh": "竖条渐隐",
+      "category": "feedback",
+      "trigger": "continuous",
+      "duration": "1400ms",
+      "easing": "cubic-bezier(0.4,0,0.2,1)",
+      "technique": "三根竖条按 120ms 错峰呼吸：亮度假象来自不透明度而非换色，中段最亮、两端保持两种灰。错峰让整排读起来有方向，而不是一起闪。",
+      "tags": [
+        "渐隐",
+        "错峰",
+        "加载"
+      ]
+    },
+    {
+      "id": "bloom-toggle",
+      "no": "02",
+      "name": "Bloom Toggle",
+      "zh": "花瓣展开",
+      "category": "switch",
+      "trigger": "continuous",
+      "duration": "1600ms",
+      "easing": "cubic-bezier(0.34,1.4,0.64,1)",
+      "technique": "六片花瓣从中心 0.6 倍展开到 1 倍，并用 60ms 级联延迟形成开花顺序；中心花蕊固定不动，否则整朵会像在漂移。",
+      "tags": [
+        "花瓣",
+        "开关",
+        "级联"
+      ]
+    },
+    {
+      "id": "snap-grid",
+      "no": "03",
+      "name": "Snap Grid",
+      "zh": "磁吸方块",
+      "category": "gesture",
+      "trigger": "continuous",
+      "duration": "900ms",
+      "easing": "cubic-bezier(0.34,1.56,0.64,1)",
+      "technique": "35×34 的虚线格排成 3×3（间距 5），白色方块按回弹贝塞尔在格子间跳。虚线格是「这里可以放」的暗示，实线格会让人以为已经填满了；底板要另铺一层更亮的圆角。",
+      "tags": [
+        "拖拽",
+        "网格",
+        "吸附"
+      ]
+    },
+    {
+      "id": "card-fan",
+      "no": "04",
+      "name": "Card Fan",
+      "zh": "扇面卡牌",
+      "category": "stack",
+      "trigger": "continuous",
+      "duration": "1200ms",
+      "easing": "cubic-bezier(0.34,1.4,0.64,1)",
+      "technique": "五张卡片以中心为轴摊开 13°/6.5°/0°，并沿弧线做 3px 级差下沉。亮度从左到右逐张变亮（0.44→1），最前那张才是白的；少了这个梯度，五张卡会糊成一块。",
+      "tags": [
+        "卡片",
+        "扇形",
+        "堆叠"
+      ]
+    },
+    {
+      "id": "gooey-tab-bar",
+      "no": "05",
+      "name": "Gooey Tab Bar",
+      "zh": "粘连页签",
+      "category": "nav",
+      "trigger": "continuous",
+      "duration": "800ms",
+      "easing": "cubic-bezier(0.34,1.4,0.64,1)",
+      "technique": "144×44 的胶囊里，30px 的选中球在 18px 图标之间滑动，滑动瞬间被拉成椭圆——用 SVG 的 blur + contrast 滤镜把两个形状粘住，而不是画一个椭圆。",
+      "tags": [
+        "页签",
+        "粘连",
+        "SVG 滤镜"
+      ]
+    },
+    {
+      "id": "blocks-scale",
+      "no": "06",
+      "name": "Blocks Scale",
+      "zh": "方块缩放",
+      "category": "feedback",
+      "trigger": "continuous",
+      "duration": "1100ms",
+      "easing": "cubic-bezier(0.34,1.56,0.64,1)",
+      "technique": "2×2 四个圆角方块按左上、右上、左下、右下依次 0.82→1.06 缩放，单块 35px、圆角只有 5px。顺序要沿视觉阅读路径，逆着来会读成「坏掉了」；亮度别跟着变，否则像在闪灯。",
+      "tags": [
+        "方块",
+        "级联",
+        "缩放"
+      ]
+    },
+    {
+      "id": "stretch-toggle",
+      "no": "07",
+      "name": "Stretch Toggle",
+      "zh": "拉伸开关",
+      "category": "switch",
+      "trigger": "continuous",
+      "duration": "700ms",
+      "easing": "cubic-bezier(0.34,1.56,0.64,1)",
+      "technique": "滑块移动时横向拉长到 1.4 倍、两端圆角不变，到底再弹回圆形。拉长只发生在运动中段，静止时留一点拉伸会像坏了。",
+      "tags": [
+        "开关",
+        "拉伸",
+        "果冻"
+      ]
+    },
+    {
+      "id": "merge-drops",
+      "no": "08",
+      "name": "Merge Drops",
+      "zh": "水滴融合",
+      "category": "feedback",
+      "trigger": "continuous",
+      "duration": "1500ms",
+      "easing": "cubic-bezier(0.45,0,0.55,1)",
+      "technique": "两个圆在相距 1.4 倍半径时开始互相吸引，接触瞬间用滤镜合成一个整体，分离时再拉出细颈。关键是「吸引先于接触」：直接撞上去就没有张力。",
+      "tags": [
+        "水滴",
+        "融合",
+        "表面张力"
+      ]
+    },
+    {
+      "id": "paper-plane",
+      "no": "09",
+      "name": "Paper Plane",
+      "zh": "纸飞机发送",
+      "category": "feedback",
+      "trigger": "on-press",
+      "duration": "1100ms",
+      "easing": "cubic-bezier(0.22,1,0.36,1)",
+      "technique": "点击后按钮内容先向右擦除（Send → Ser → S），纸飞机沿 30° 抛物线飞出并轻微抬头。文字是「被带走」的，不是同时淡出——擦除方向给了速度感。",
+      "tags": [
+        "发送",
+        "纸飞机",
+        "擦除"
+      ]
+    },
+    {
+      "id": "detent-dial",
+      "no": "10",
+      "name": "Detent Dial",
+      "zh": "段落旋钮",
+      "category": "gesture",
+      "trigger": "continuous",
+      "duration": "600ms",
+      "easing": "cubic-bezier(0.34,1.3,0.64,1)",
+      "technique": "旋钮每转过一格，指针吸附到下一个刻度并带一次小回弹，中心数字同步滚动。刻度只在指针附近提亮，远处保持暗——比整圈一起亮更像真的机械件。",
+      "tags": [
+        "旋钮",
+        "吸附",
+        "刻度"
+      ]
+    },
+    {
+      "id": "domino-row",
+      "no": "11",
+      "name": "Domino Row",
+      "zh": "多米诺倒伏",
+      "category": "feedback",
+      "trigger": "continuous",
+      "duration": "1600ms",
+      "easing": "ease-in",
+      "technique": "七根 7×44 的细牌绕底边向右依次倒 48°，延迟 80ms。倒伏用 ease-in、复位用 ease-out：倒与起用不同曲线才有重力感。角度别超过 50°，过了就没有「互相倚靠」的意思了。",
+      "tags": [
+        "多米诺",
+        "序列",
+        "重力"
+      ]
+    },
+    {
+      "id": "pebble-rating",
+      "no": "12",
+      "name": "Pebble Rating",
+      "zh": "卵石评分",
+      "category": "feedback",
+      "trigger": "continuous",
+      "duration": "1000ms",
+      "easing": "cubic-bezier(0.34,1.56,0.64,1)",
+      "technique": "五颗卵石沿一条浅弧排布（中间最高、两端下沉 3px），选中时依次弹起 6px 并提亮。弧线让「评分」读起来像一把尺，而不是一排按钮。",
+      "tags": [
+        "评分",
+        "弧线",
+        "弹起"
+      ]
+    },
+    {
+      "id": "jelly-pad",
+      "no": "13",
+      "name": "Jelly Pad",
+      "zh": "果冻块",
+      "category": "feedback",
+      "trigger": "continuous",
+      "duration": "1300ms",
+      "easing": "cubic-bezier(0.36,0,0.64,1)",
+      "technique": "一块 64×64 的圆角软胶在卡面里左右跳：落地瞬间压到 0.72 高、横向撑到 1.1，空中恢复成 1.09 高。形变锚点放在底边，压扁时只塌上半部分；底边再垫一层 4px 的暗面，弹性才有体积。",
+      "tags": [
+        "果冻",
+        "挤压",
+        "摆动"
+      ]
+    },
+    {
+      "id": "swipe-confirm",
+      "no": "14",
+      "name": "Swipe Confirm",
+      "zh": "滑动确认",
+      "category": "gesture",
+      "trigger": "continuous",
+      "duration": "1200ms",
+      "easing": "cubic-bezier(0.22,1,0.36,1)",
+      "technique": "滑块拖到 85% 才吸附到终点，中途松手回弹；到底后滑块切成对勾、轨道填白。阈值必须大于 0.8——太容易触发就失去了「确认」的重量。",
+      "tags": [
+        "拖拽",
+        "确认",
+        "阈值"
+      ]
+    },
+    {
+      "id": "bookmark",
+      "no": "15",
+      "name": "Bookmark",
+      "zh": "书签收藏",
+      "category": "feedback",
+      "trigger": "on-press",
+      "duration": "700ms",
+      "easing": "cubic-bezier(0.34,1.56,0.64,1)",
+      "technique": "点击时书签图标先下沉 2px 再被「插」进卡片，图标由描边变实心，容器同时轻微收缩。先压后弹的顺序不能反，反了就是弹起来而不是插进去。",
+      "tags": [
+        "收藏",
+        "按压",
+        "图标变形"
+      ]
+    },
+    {
+      "id": "depth-stack",
+      "no": "16",
+      "name": "Depth Stack",
+      "zh": "纵深堆叠",
+      "category": "stack",
+      "trigger": "continuous",
+      "duration": "1400ms",
+      "easing": "cubic-bezier(0.22,1,0.36,1)",
+      "technique": "四张 74×52 的卡片按景深从左上铺到右下：最前那张最亮（#bebebe）且几乎不转，后面三张逐张压暗并各转 3~5°。亮度差是这张图的骨架，尺寸差反而要小。",
+      "tags": [
+        "堆叠",
+        "景深",
+        "视差"
+      ]
+    },
+    {
+      "id": "menu-morph",
+      "no": "17",
+      "name": "Menu Morph",
+      "zh": "汉堡变形",
+      "category": "nav",
+      "trigger": "continuous",
+      "duration": "600ms",
+      "easing": "cubic-bezier(0.65,0,0.35,1)",
+      "technique": "三条线变叉：上下两条先向中线收拢再各转 45°，中间那条在收拢到一半时缩到 0。顺序错了会看到线条互相穿过。",
+      "tags": [
+        "菜单",
+        "变形",
+        "线条"
+      ]
+    },
+    {
+      "id": "elastic-string",
+      "no": "18",
+      "name": "Elastic String",
+      "zh": "弹力线",
+      "category": "gesture",
+      "trigger": "continuous",
+      "duration": "1800ms",
+      "easing": "cubic-bezier(0.36,0,0.64,1)",
+      "technique": "两端固定、中点被拨动的弦：振幅逐次衰减（1 → 0.5 → 0.2），频率略快于呼吸。端点永远不动，动的是控制点——这样才有「拨」的对象感。",
+      "tags": [
+        "弹力",
+        "SVG",
+        "衰减"
+      ]
+    },
+    {
+      "id": "ripple-pad",
+      "no": "19",
+      "name": "Ripple Pad",
+      "zh": "涟漪面板",
+      "category": "progress",
+      "trigger": "continuous",
+      "duration": "1800ms",
+      "easing": "ease-out",
+      "technique": "一块深色圆角底板上，五圈涟漪同源扩散到 96px 直径就消失，相位各错 360ms。用宽高动画而不是 scale，否则 1px 描边会跟着放大成粗边。",
+      "tags": [
+        "涟漪",
+        "扩散",
+        "雷达"
+      ]
+    },
+    {
+      "id": "worm-dots",
+      "no": "20",
+      "name": "Worm Dots",
+      "zh": "蠕虫点点",
+      "category": "progress",
+      "trigger": "continuous",
+      "duration": "1600ms",
+      "easing": "cubic-bezier(0.45,0,0.55,1)",
+      "technique": "三颗点并成一条「虫」沿轨道爬行，转向时中间那颗稍微鼓出来。用滤镜把相邻点粘住，才是蠕动而不是三个点在平移。",
+      "tags": [
+        "蠕动",
+        "轨道",
+        "粘连"
+      ]
+    },
+    {
+      "id": "download-ring",
+      "no": "21",
+      "name": "Ring Spinner",
+      "zh": "环形加载",
+      "category": "progress",
+      "trigger": "continuous",
+      "duration": "1400ms",
+      "easing": "linear",
+      "technique": "深色圆钮里一段弧绕圈旋转，同时用 stroke-dasharray 做长度呼吸（短→长→短），转完一圈回到起点。弧要用圆头端点，且描边宽度控制在 3px 以内，粗了就不像 spinner。",
+      "tags": [
+        "加载",
+        "圆环",
+        "Spinner"
+      ]
+    },
+    {
+      "id": "leaf-tabs",
+      "no": "22",
+      "name": "Leaf Tabs",
+      "zh": "叶片页签",
+      "category": "nav",
+      "trigger": "continuous",
+      "duration": "900ms",
+      "easing": "cubic-bezier(0.34,1.3,0.64,1)",
+      "technique": "D/W/M/Y 四段页签里选中胶囊滑动，下面对应的柱状图同步长高。柱子的高度变化要滞后 80ms，先切标签再长数据，因果才成立。",
+      "tags": [
+        "页签",
+        "柱状图",
+        "联动"
+      ]
+    },
+    {
+      "id": "bell-toggle",
+      "no": "23",
+      "name": "Bell Toggle",
+      "zh": "铃铛开关",
+      "category": "feedback",
+      "trigger": "on-press",
+      "duration": "900ms",
+      "easing": "cubic-bezier(0.36,0,0.64,1)",
+      "technique": "开启时铃铛以顶部为轴左右各摆 14°，三次衰减后停住，右上角同时弹出计数徽标。摆动的轴心必须在铃铛顶部，居中旋转会像在摇头。",
+      "tags": [
+        "铃铛",
+        "摆动",
+        "徽标"
+      ]
+    },
+    {
+      "id": "ink-switch",
+      "no": "24",
+      "name": "Ink Switch",
+      "zh": "墨水开关",
+      "category": "switch",
+      "trigger": "continuous",
+      "duration": "800ms",
+      "easing": "cubic-bezier(0.34,1.3,0.64,1)",
+      "technique": "滑块前进时身后拖出一团模糊的墨，到达后墨收进滑块。墨用一个高斯模糊的圆做，不要用多个小圆——小圆会露边。",
+      "tags": [
+        "开关",
+        "墨水",
+        "模糊"
+      ]
+    },
+    {
+      "id": "rocker-switch",
+      "no": "25",
+      "name": "Rocker Switch",
+      "zh": "跷板开关",
+      "category": "switch",
+      "trigger": "continuous",
+      "duration": "700ms",
+      "easing": "cubic-bezier(0.34,1.3,0.64,1)",
+      "technique": "跷板一半按下、一半抬起：按下侧缩 3% 高度并加内阴影，抬起侧加一道顶部高光。透视用 CSS 的 scaleY + 内阴影即可，不需要真的 3D。",
+      "tags": [
+        "开关",
+        "跷板",
+        "内阴影"
+      ]
+    },
+    {
+      "id": "scrub-wave",
+      "no": "26",
+      "name": "Scrub Wave",
+      "zh": "拖动波形",
+      "category": "gesture",
+      "trigger": "continuous",
+      "duration": "1500ms",
+      "easing": "linear",
+      "technique": "30 根 2.5px 的细柱排成三条波峰（第 6、18、30 根到顶），播放头经过的提亮到白、没到的留暗灰。柱高用从参考里量出来的固定数组，随机波形读起来像噪音。",
+      "tags": [
+        "波形",
+        "播放头",
+        "拖动"
+      ]
+    },
+    {
+      "id": "squash-play",
+      "no": "27",
+      "name": "Squash Play",
+      "zh": "挤压播放",
+      "category": "feedback",
+      "trigger": "continuous",
+      "duration": "900ms",
+      "easing": "cubic-bezier(0.34,1.56,0.64,1)",
+      "technique": "一枚 84×70 的大按钮，底边垫 9px 灰层表示厚度；按下时压成 1.12×0.86 并往下沉，松手回弹过头到 1.08 再收正。压扁永远沿竖向，横向跟着缩会像被缩小。",
+      "tags": [
+        "播放",
+        "挤压",
+        "回弹"
+      ]
+    },
+    {
+      "id": "rubber-search",
+      "no": "28",
+      "name": "Rubber Search",
+      "zh": "橡皮搜索",
+      "category": "gesture",
+      "trigger": "continuous",
+      "duration": "900ms",
+      "easing": "cubic-bezier(0.34,1.4,0.64,1)",
+      "technique": "圆形搜索按钮被拉开成输入框：宽度先冲过 100% 再收 2px。图标在这过程中向左滑到内边距位置，全程不动的话会浮在文字上。",
+      "tags": [
+        "搜索",
+        "拉伸",
+        "输入框"
+      ]
+    },
+    {
+      "id": "odometer",
+      "no": "29",
+      "name": "Odometer",
+      "zh": "滚轮计数",
+      "category": "gesture",
+      "trigger": "continuous",
+      "duration": "700ms",
+      "easing": "cubic-bezier(0.22,1,0.36,1)",
+      "technique": "数字像里程表一样竖向滚动：旧数字向上滑出、新数字从下滑入，两位数字各滚各的。滚动期间容器要有上下渐隐遮罩，否则会露出多余笔画。",
+      "tags": [
+        "数字",
+        "滚动",
+        "计数"
+      ]
+    },
+    {
+      "id": "tide-progress",
+      "no": "30",
+      "name": "Tide Progress",
+      "zh": "潮汐进度",
+      "category": "progress",
+      "trigger": "continuous",
+      "duration": "2400ms",
+      "easing": "cubic-bezier(0.45,0,0.55,1)",
+      "technique": "圆形容器的液面上升，液面用两个错相的大圆角矩形做波峰，百分比跟着走。液面超过一半时文字翻成深色——不翻就看不见了。",
+      "tags": [
+        "进度",
+        "液体",
+        "百分比"
+      ]
+    },
+    {
+      "id": "eclipse-half",
+      "no": "31",
+      "name": "Eclipse Half",
+      "zh": "月食弧",
+      "category": "progress",
+      "trigger": "continuous",
+      "duration": "1600ms",
+      "easing": "cubic-bezier(0.65,0,0.35,1)",
+      "technique": "一段弧一边增长一边绕中心旋转，像日食的亮边扫过。弧长与角度同时变，才能读出「在走」而不是「在转」。",
+      "tags": [
+        "弧线",
+        "旋转",
+        "加载"
+      ]
+    },
+    {
+      "id": "magnet-grid",
+      "no": "32",
+      "name": "Magnet Grid",
+      "zh": "磁吸点阵",
+      "category": "gesture",
+      "trigger": "continuous",
+      "duration": "1800ms",
+      "easing": "linear",
+      "technique": "8×7 点阵里，离吸引点 1.5 格以内的点放大到 2.2 倍并提亮，衰减用 1-d/r 而不是线性。吸引点走 Lissajous 曲线，直线往复一眼就假。",
+      "tags": [
+        "点阵",
+        "磁吸",
+        "距离衰减"
+      ]
+    },
+    {
+      "id": "checklist",
+      "no": "33",
+      "name": "Checklist",
+      "zh": "清单勾选",
+      "category": "feedback",
+      "trigger": "continuous",
+      "duration": "1800ms",
+      "easing": "cubic-bezier(0.22,1,0.36,1)",
+      "technique": "勾选时方框先填白、对勾用 stroke-dashoffset 画出来，划线的宽度从 0 长到 100%，整行文字降到 55% 灰。三个动作错开 120ms，读起来才是一个动作。",
+      "tags": [
+        "勾选",
+        "划线",
+        "清单"
+      ]
+    },
+    {
+      "id": "flip-coin",
+      "no": "34",
+      "name": "Flip Coin",
+      "zh": "硬币翻转",
+      "category": "feedback",
+      "trigger": "continuous",
+      "duration": "1600ms",
+      "easing": "cubic-bezier(0.45,0,0.55,1)",
+      "technique": "椭圆硬币绕横轴翻转，翻到侧面时压到最窄，落到正面时补一道扫光。扫光只出现一次，反复扫就变成塑料了。",
+      "tags": [
+        "硬币",
+        "3D",
+        "扫光"
+      ]
+    },
+    {
+      "id": "radial-menu",
+      "no": "35",
+      "name": "Radial Menu",
+      "zh": "环形菜单",
+      "category": "nav",
+      "trigger": "continuous",
+      "duration": "800ms",
+      "easing": "cubic-bezier(0.34,1.4,0.64,1)",
+      "technique": "中心白圆里的 + 转 45° 成 ×，四颗 36px 卫星沿上弧弹出：左右两颗在水平线上，上下两颗抬到 43px 高，横向半径 56px。卫星是浅灰底白图标，排成扇形而不是十字，才不会读成「方向键」。",
+      "tags": [
+        "菜单",
+        "环形",
+        "展开"
+      ]
+    },
+    {
+      "id": "dot-revolve",
+      "no": "36",
+      "name": "Dot Revolve",
+      "zh": "绕环光点",
+      "category": "progress",
+      "trigger": "continuous",
+      "duration": "1400ms",
+      "easing": "linear",
+      "technique": "一个亮点沿圆环匀速绕行，身后跟一段渐隐的弧作为拖尾。点要略大于线宽，拖尾方向永远在点的后方 40° 内。",
+      "tags": [
+        "环绕",
+        "拖尾",
+        "加载"
+      ]
+    }
+  ]
+}

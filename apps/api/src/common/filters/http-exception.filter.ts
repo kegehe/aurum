@@ -9,6 +9,16 @@ import {
 import { Request, Response } from 'express';
 
 /**
+ * body-parser / raw-body 的请求体超限错误基于 http-errors，不是 HttpException，
+ * 但带有 status=413 与 type='entity.too.large'。不特判会被当成未知异常返回 500。
+ */
+function isPayloadTooLargeError(exception: unknown): boolean {
+  if (typeof exception !== 'object' || exception === null) return false;
+  const { status, type } = exception as { status?: unknown; type?: unknown };
+  return type === 'entity.too.large' || status === HttpStatus.PAYLOAD_TOO_LARGE;
+}
+
+/**
  * 全局异常过滤器：统一错误响应格式
  *
  * 响应体格式：
@@ -47,6 +57,11 @@ export class HttpExceptionFilter implements ExceptionFilter {
         message = exception.message;
         error = exception.name;
       }
+    } else if (isPayloadTooLargeError(exception)) {
+      statusCode = HttpStatus.PAYLOAD_TOO_LARGE;
+      message = '请求体过大，请减少一次提交的数量后重试';
+      error = 'PayloadTooLarge';
+      this.logger.warn(`Payload too large: ${request.method} ${request.url}`);
     } else {
       // 未知异常，统一返回 500，不泄露内部细节
       statusCode = HttpStatus.INTERNAL_SERVER_ERROR;

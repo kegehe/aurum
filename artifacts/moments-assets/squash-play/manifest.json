@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-squash-play",
+  "name": "微交互 · 挤压播放",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Squash Play（挤压播放）：一枚 84×70 的大按钮，底边垫 9px 灰层表示厚度；按下时压成 1.12×0.86 并往下沉，松手回弹过头到 1.08 再收正。压扁永远沿竖向，横向跟着缩会像被缩小。",
+  "whenToUse": "需要「一枚 84×70 的大按钮，底边垫 9px 灰层表示厚度」这类反馈时；触发方式为 continuous，时长 900ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Squash Play",
+    "播放",
+    "挤压",
+    "回弹"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/squash-play.tsx",
+      "target": "components/moments/squash-play.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/squash-play.css",
+      "target": "components/moments/squash-play.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "挤压播放",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "900ms",
+    "easing": "cubic-bezier(0.34,1.56,0.64,1)",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "一枚 84×70 的大按钮，底边垫 9px 灰层表示厚度；按下时压成 1.12×0.86 并往下沉，松手回弹过头到 1.08 再收正。压扁永远沿竖向，横向跟着缩会像被缩小。",
+    "usage": "用于挤压播放这类微反馈；900ms / cubic-bezier(0.34,1.56,0.64,1)",
+    "examples": [
+      "<SquashPlay />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

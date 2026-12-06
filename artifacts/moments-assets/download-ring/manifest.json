@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-download-ring",
+  "name": "微交互 · 环形加载",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Ring Spinner（环形加载）：深色圆钮里一段弧绕圈旋转，同时用 stroke-dasharray 做长度呼吸（短→长→短），转完一圈回到起点。弧要用圆头端点，且描边宽度控制在 3px 以内，粗了就不像 spinner。",
+  "whenToUse": "需要「深色圆钮里一段弧绕圈旋转，同时用 stroke-dasharray 做长度呼吸（短→…」这类反馈时；触发方式为 continuous，时长 1400ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Ring Spinner",
+    "加载",
+    "圆环",
+    "Spinner"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/download-ring.tsx",
+      "target": "components/moments/download-ring.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/download-ring.css",
+      "target": "components/moments/download-ring.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "环形加载",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "1400ms",
+    "easing": "linear",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "深色圆钮里一段弧绕圈旋转，同时用 stroke-dasharray 做长度呼吸（短→长→短），转完一圈回到起点。弧要用圆头端点，且描边宽度控制在 3px 以内，粗了就不像 spinner。",
+    "usage": "用于环形加载这类微反馈；1400ms / linear",
+    "examples": [
+      "<DownloadRing />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

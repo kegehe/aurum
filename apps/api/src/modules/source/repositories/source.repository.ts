@@ -30,15 +30,6 @@ export class SourceRepository {
     return this.prisma.category.findUnique({ where: { id }, select: { id: true } });
   }
 
-  /** 返回所有已配置的来源下载目录（去重、舍弃空值） */
-  findDownloadDirectories() {
-    return this.prisma.source.findMany({
-      where: { downloadDirectory: { not: null } },
-      select: { downloadDirectory: true },
-      orderBy: { downloadDirectory: 'asc' },
-    });
-  }
-
   createDesignReferenceTermsAcceptance(data: {
     sourceId: string;
     termsUrl: string;

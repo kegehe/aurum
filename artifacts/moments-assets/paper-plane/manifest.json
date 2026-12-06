@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-paper-plane",
+  "name": "微交互 · 纸飞机发送",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Paper Plane（纸飞机发送）：点击后按钮内容先向右擦除（Send → Ser → S），纸飞机沿 30° 抛物线飞出并轻微抬头。文字是「被带走」的，不是同时淡出——擦除方向给了速度感。",
+  "whenToUse": "需要「点击后按钮内容先向右擦除（Send → Ser → S），纸飞机沿 30° 抛物线飞…」这类反馈时；触发方式为 on-press，时长 1100ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Paper Plane",
+    "发送",
+    "纸飞机",
+    "擦除"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/paper-plane.tsx",
+      "target": "components/moments/paper-plane.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/paper-plane.css",
+      "target": "components/moments/paper-plane.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "纸飞机发送",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "on-press",
+    "duration": "1100ms",
+    "easing": "cubic-bezier(0.22,1,0.36,1)",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "点击后按钮内容先向右擦除（Send → Ser → S），纸飞机沿 30° 抛物线飞出并轻微抬头。文字是「被带走」的，不是同时淡出——擦除方向给了速度感。",
+    "usage": "用于纸飞机发送这类微反馈；1100ms / cubic-bezier(0.22,1,0.36,1)",
+    "examples": [
+      "<PaperPlane />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

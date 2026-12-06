@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-elastic-string",
+  "name": "微交互 · 弹力线",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Elastic String（弹力线）：两端固定、中点被拨动的弦：振幅逐次衰减（1 → 0.5 → 0.2），频率略快于呼吸。端点永远不动，动的是控制点——这样才有「拨」的对象感。",
+  "whenToUse": "需要「两端固定、中点被拨动的弦：振幅逐次衰减（1 → 0.5 → 0.2），频率略快于呼吸」这类反馈时；触发方式为 continuous，时长 1800ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Elastic String",
+    "弹力",
+    "SVG",
+    "衰减"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/elastic-string.tsx",
+      "target": "components/moments/elastic-string.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/elastic-string.css",
+      "target": "components/moments/elastic-string.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "弹力线",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "1800ms",
+    "easing": "cubic-bezier(0.36,0,0.64,1)",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "两端固定、中点被拨动的弦：振幅逐次衰减（1 → 0.5 → 0.2），频率略快于呼吸。端点永远不动，动的是控制点——这样才有「拨」的对象感。",
+    "usage": "用于弹力线这类微反馈；1800ms / cubic-bezier(0.36,0,0.64,1)",
+    "examples": [
+      "<ElasticString />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

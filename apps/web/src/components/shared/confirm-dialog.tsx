@@ -54,11 +54,7 @@ export function ConfirmDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={pending}>
             {cancelLabel}
           </Button>
-          <Button
-            variant={variant}
-            onClick={handleConfirm}
-            disabled={pending}
-          >
+          <Button variant={variant} onClick={handleConfirm} disabled={pending}>
             {pending ? '处理中...' : confirmLabel}
           </Button>
         </DialogFooter>

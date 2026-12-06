@@ -5,14 +5,22 @@ export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
   if (bytes === 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
-  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
-  const value = bytes / Math.pow(1024, i);
+  // 用整数阈值逐级比较，不用 Math.log：后者在 1024 的整数幂附近有浮点误差，
+  // 会把 1024^5 - 1 算成 PB 档，显示 "1.0 PB"（实际应显示 "1024 TB"）。
+  let i = 0;
+  let divisor = 1;
+  while (i < units.length - 1 && bytes >= divisor * 1024) {
+    divisor *= 1024;
+    i++;
+  }
+  const value = bytes / divisor;
   return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[i]}`;
 }
 
 /**
  * 格式化后端 BigInt 字符串形式的字节数，避免大文件库统计丢精度。
- * 小数部分四舍五入到 1 位，与 formatBytes 行为一致。
+ * 取整规则与 formatBytes 一致：换算值 < 10 保留 1 位小数，≥ 10 四舍五入到整数。
+ * 例外：1–9 字节直接输出整数（formatBytes 走 toFixed(1) 输出 "1.0 B"）。
  */
 export function formatByteString(bytesStr: string): string {
   let bytes: bigint;
@@ -36,15 +44,23 @@ export function formatByteString(bytesStr: string): string {
 
   const whole = bytes / divisor;
   const remainder = bytes % divisor;
-  // 四舍五入到 1 位小数：remainder * 10 / divisor + 5 / 10（即 +0.5 后截断）
-  const decimalRaw = Number((remainder * BigInt(10) + divisor / BigInt(2)) / divisor);
-  // decimalRaw 可能是 10（进位），如 0.95 → 1.0
-  if (decimalRaw >= 10) {
-    const rounded = whole + BigInt(1);
-    return `${rounded.toString()} ${units[unitIndex]}`;
+
+  if (whole < BigInt(10)) {
+    // 保留 1 位小数，四舍五入：remainder * 10 / divisor，余数过半进位（+ divisor/2 后整除）
+    let tenths = (remainder * BigInt(10) + divisor / BigInt(2)) / divisor;
+    let integer = whole;
+    // tenths 可能是 10（进位），如 1.95 → 2.0
+    if (tenths >= BigInt(10)) {
+      integer += BigInt(1);
+      tenths -= BigInt(10);
+    }
+    return `${integer.toString()}.${tenths.toString()} ${units[unitIndex]}`;
   }
-  const value = whole < BigInt(10) ? `${whole.toString()}.${decimalRaw}` : whole.toString();
-  return `${value} ${units[unitIndex]}`;
+
+  // 整数部分 ≥ 10 时四舍五入到整数（与 formatBytes 的 Math.round 一致），
+  // 不能先舍入到 1 位小数再取整，否则会二次舍入出错。
+  const rounded = whole + (remainder * BigInt(2) >= divisor ? BigInt(1) : BigInt(0));
+  return `${rounded.toString()} ${units[unitIndex]}`;
 }
 
 /**

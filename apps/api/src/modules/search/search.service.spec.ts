@@ -69,6 +69,29 @@ describe('SearchService', () => {
     });
   });
 
+  it('filters to resources that have a duplicate source', () => {
+    expect(service.buildWhereClause({ duplicateOnly: true })).toEqual({
+      AND: [{ deletedAt: null }, { duplicateOfId: { not: null } }],
+    });
+  });
+
+  it('stacks the duplicate filter with other conditions', () => {
+    expect(
+      service.buildWhereClause({
+        duplicateOnly: true,
+        isFavorite: true,
+        resourceType: ResourceType.image,
+      }),
+    ).toEqual({
+      AND: [
+        { deletedAt: null },
+        { resourceType: ResourceType.image },
+        { duplicateOfId: { not: null } },
+        { isFavorite: true },
+      ],
+    });
+  });
+
   it('builds explicit ordering and defaults', () => {
     expect(service.buildOrderBy()).toEqual([{ createdAt: 'desc' }, { id: 'asc' }]);
     expect(service.buildOrderBy(ResourceSortField.title, SortOrder.asc)).toEqual([

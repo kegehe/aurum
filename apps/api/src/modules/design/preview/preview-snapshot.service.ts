@@ -29,4 +29,3 @@ export class PreviewSnapshotService extends SharedPreviewSnapshotService {
     return super.capture(html, viewport, state);
   }
 }
-

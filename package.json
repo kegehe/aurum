@@ -31,6 +31,7 @@
     "typecheck": "pnpm -r typecheck",
     "db:migrate": "pnpm --filter @aurum/api prisma migrate dev",
     "db:seed": "pnpm --filter @aurum/api prisma db seed",
+    "import:moments": "node scripts/import-ui-moments.mjs",
     "db:studio": "pnpm --filter @aurum/api prisma studio",
     "db:generate": "pnpm --filter @aurum/api prisma generate"
   },

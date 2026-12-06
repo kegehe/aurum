@@ -45,11 +45,7 @@ import {
   testAiProviderConfig,
   updateAiProvider,
 } from '@/lib/api/ai-settings';
-import type {
-  AiProviderItem,
-  AiProviderSummary,
-  AiTestResult,
-} from '@/lib/types';
+import type { AiProviderItem, AiProviderSummary, AiTestResult } from '@/lib/types';
 
 const PROVIDER_LABELS: Record<string, string> = {
   anthropic: 'Anthropic 兼容接口',
@@ -125,11 +121,10 @@ function StatusBanner({
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <p className="text-base font-semibold">{available ? 'AI 功能可用' : 'AI 功能未启用'}</p>
-                <Badge
-                  variant={available ? 'success' : 'warning'}
-                  className="rounded-full px-2"
-                >
+                <p className="text-base font-semibold">
+                  {available ? 'AI 功能可用' : 'AI 功能未启用'}
+                </p>
+                <Badge variant={available ? 'success' : 'warning'} className="rounded-full px-2">
                   {available ? '可用' : '未启用'}
                 </Badge>
               </div>
@@ -332,9 +327,7 @@ export default function SettingsPage() {
     try {
       const result = await testAiProvider(provider.id);
       if (result.success) {
-        toast.success(
-          `测试成功（${result.latencyMs}ms，模型 ${result.model ?? provider.model}）`,
-        );
+        toast.success(`测试成功（${result.latencyMs}ms，模型 ${result.model ?? provider.model}）`);
       } else {
         toast.error(`测试失败：${result.message ?? '未知错误'}`);
       }
@@ -460,7 +453,9 @@ export default function SettingsPage() {
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="truncate text-sm font-semibold">{provider.name}</span>
-                            {provider.isActive && <Badge className="rounded-full px-2">当前生效</Badge>}
+                            {provider.isActive && (
+                              <Badge className="rounded-full px-2">当前生效</Badge>
+                            )}
                             <Badge
                               variant={provider.enabled ? 'secondary' : 'outline'}
                               className="rounded-full px-2"
@@ -469,7 +464,8 @@ export default function SettingsPage() {
                             </Badge>
                           </div>
                           <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                            {PROVIDER_LABELS[provider.provider] ?? provider.provider} · {provider.model}
+                            {PROVIDER_LABELS[provider.provider] ?? provider.provider} ·{' '}
+                            {provider.model}
                           </p>
                         </div>
                       </div>
@@ -523,7 +519,9 @@ export default function SettingsPage() {
                       <div className="flex items-center gap-2 bg-muted/40 px-3 py-2">
                         <Globe className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                         <span className="shrink-0 text-muted-foreground">接口</span>
-                        <span className="truncate font-medium">{provider.baseUrl || '官方默认'}</span>
+                        <span className="truncate font-medium">
+                          {provider.baseUrl || '官方默认'}
+                        </span>
                       </div>
                       <div className="flex items-center gap-2 bg-muted/40 px-3 py-2">
                         <KeyRound className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -626,9 +624,7 @@ export default function SettingsPage() {
                 value={form.apiKey}
                 onChange={(e) => setField({ apiKey: e.target.value })}
                 placeholder={
-                  editing && providerHasKey(editing)
-                    ? '留空保持不变（已配置密钥）'
-                    : 'sk-ant-…'
+                  editing && providerHasKey(editing) ? '留空保持不变（已配置密钥）' : 'sk-ant-…'
                 }
                 maxLength={500}
                 autoComplete="off"
@@ -661,11 +657,7 @@ export default function SettingsPage() {
                 )}
               >
                 <p className="flex items-center gap-1.5 font-medium">
-                  {testResult.success ? (
-                    <Check className="h-4 w-4" />
-                  ) : (
-                    <X className="h-4 w-4" />
-                  )}
+                  {testResult.success ? <Check className="h-4 w-4" /> : <X className="h-4 w-4" />}
                   {testResult.success ? '连接成功' : '连接失败'}
                 </p>
                 {testResult.success ? (
@@ -680,13 +672,12 @@ export default function SettingsPage() {
           </div>
 
           <DialogFooter className="gap-2">
-            <Button
-              variant="outline"
-              onClick={handleTest}
-              disabled={testing}
-              className="gap-1.5"
-            >
-              {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+            <Button variant="outline" onClick={handleTest} disabled={testing} className="gap-1.5">
+              {testing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" />
+              )}
               测试连接
             </Button>
             <div className="flex-1" />

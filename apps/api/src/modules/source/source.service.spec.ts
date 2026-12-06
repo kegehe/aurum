@@ -4,27 +4,18 @@ import { describe, expect, it, vi } from 'vitest';
 import { SourceType } from '../../common/constants/enums';
 import { SourceService } from './source.service';
 
-/** 可控的 fs.readdir mock，供 listDownloadDirectories 测试注入目录/抛错 */
-const { readdirMock } = vi.hoisted(() => ({ readdirMock: vi.fn() }));
-vi.mock('node:fs/promises', async () => {
-  const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
-  return { ...actual, readdir: readdirMock };
-});
-
 function createService(repoOverrides: Record<string, unknown> = {}) {
   const sourceRepo = {
     findById: vi.fn(),
     findBySlug: vi.fn(),
     findMany: vi.fn(),
-    findDownloadDirectories: vi.fn(),
     create: vi.fn(),
     update: vi.fn(),
     delete: vi.fn(),
     ...repoOverrides,
   };
-  const config = { get: vi.fn(() => './storage') };
-  const service = new SourceService(sourceRepo as never, config as never);
-  return { service, sourceRepo, config };
+  const service = new SourceService(sourceRepo as never);
+  return { service, sourceRepo };
 }
 
 describe('SourceService', () => {
@@ -111,9 +102,26 @@ describe('SourceService', () => {
           enabled: true,
           allowedModes: 'link_only,mirror_file',
           rateLimitPerMinute: 30,
-          maxConcurrency: 1,
+          maxConcurrency: 4,
           requiresReview: false,
         }),
+      );
+    });
+
+    it('passes an explicit maxConcurrency of 1 through to the repository', async () => {
+      const { service, sourceRepo } = createService();
+      sourceRepo.findBySlug.mockResolvedValue(null);
+      sourceRepo.create.mockResolvedValue({ id: 'new-source' });
+
+      await service.createSource({
+        name: 'Test',
+        slug: 'test-source',
+        sourceType: SourceType.link_metadata,
+        maxConcurrency: 1,
+      });
+
+      expect(sourceRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({ maxConcurrency: 1 }),
       );
     });
 
@@ -300,44 +308,6 @@ describe('SourceService', () => {
           allowedModes: 'link_only,invalid_mode',
         }),
       ).rejects.toBeInstanceOf(BadRequestException);
-    });
-  });
-
-  describe('listDownloadDirectories', () => {
-    it('unions DB directories with existing top-level custom dirs, excluding system role dirs', async () => {
-      const { service } = createService({
-        findDownloadDirectories: vi.fn().mockResolvedValue([
-          { downloadDirectory: 'civitai/anime' },
-          { downloadDirectory: 'civitai/real' },
-          { downloadDirectory: null },
-        ]),
-      });
-      readdirMock.mockResolvedValue([
-        { name: 'originals', isDirectory: () => true },
-        { name: 'temp', isDirectory: () => true },
-        { name: 'civitai', isDirectory: () => true },
-        { name: 'my-dir', isDirectory: () => true },
-        { name: 'file.txt', isDirectory: () => false },
-        { name: '_internal', isDirectory: () => true },
-        { name: '.hidden', isDirectory: () => true },
-      ]);
-
-      const dirs = await service.listDownloadDirectories();
-
-      expect(dirs).toEqual(['civitai', 'civitai/anime', 'civitai/real', 'my-dir']);
-    });
-
-    it('returns only DB directories when the storage root does not exist', async () => {
-      const { service } = createService({
-        findDownloadDirectories: vi.fn().mockResolvedValue([
-          { downloadDirectory: 'civitai/anime' },
-        ]),
-      });
-      readdirMock.mockRejectedValue(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
-
-      const dirs = await service.listDownloadDirectories();
-
-      expect(dirs).toEqual(['civitai/anime']);
     });
   });
 });

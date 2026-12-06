@@ -1,0 +1,131 @@
+.mo {
+  --mo-ink: #f2f2f2;
+  --mo-soft: #d6d6d6;
+  --mo-dim: #8a8a8a;
+  --mo-track: #2a2a2a;
+  --mo-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --mo-out: cubic-bezier(0.22, 1, 0.36, 1);
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  color: var(--mo-ink);
+  font:
+    500 11px/1 ui-sans-serif,
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.mo *,
+.mo *::before,
+.mo *::after {
+  box-sizing: border-box;
+}
+/* 组件内联的 <defs> 容器（goo filter、clipPath）：占零尺寸，不参与布局 */
+.mo-defs {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mo *,
+  .mo *::before,
+  .mo *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}
+
+/* 参考里花瓣是「紧贴成一圈锯齿」而不是散开的花：瓣宽 20 而半径只有 22，
+ * 相邻瓣的弧距 ≈ 半径，所以会互相咬住，中心留出约 24px 的暗核。 */
+.mo--bloom {
+  position: relative;
+  width: 80px;
+  height: 80px;
+}
+.mo--bloom i {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 32px;
+  height: 26px;
+  margin: -13px 0 0 -16px;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #e2e2e2, #8d8d8d);
+  transform-origin: 50% 50%;
+  animation: moBloom 1.6s var(--mo-spring) infinite;
+}
+.mo--bloom i:nth-child(1) {
+  --mo-a: 0deg;
+  animation-delay: 0s;
+}
+.mo--bloom i:nth-child(2) {
+  --mo-a: 60deg;
+  animation-delay: 0.06s;
+}
+.mo--bloom i:nth-child(3) {
+  --mo-a: 120deg;
+  animation-delay: 0.12s;
+}
+.mo--bloom i:nth-child(4) {
+  --mo-a: 180deg;
+  animation-delay: 0.18s;
+}
+.mo--bloom i:nth-child(5) {
+  --mo-a: 240deg;
+  animation-delay: 0.24s;
+}
+.mo--bloom i:nth-child(6) {
+  --mo-a: 300deg;
+  animation-delay: 0.3s;
+}
+.mo--bloom b {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 36px;
+  height: 36px;
+  margin: -18px 0 0 -18px;
+  border-radius: 50%;
+  background: #141414;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+@keyframes moBloom {
+  0% {
+    transform: rotate(var(--mo-a)) translateY(-26px) scale(0.9);
+    opacity: 0.8;
+  }
+  45% {
+    transform: rotate(var(--mo-a)) translateY(-28px) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: rotate(var(--mo-a)) translateY(-26px) scale(0.9);
+    opacity: 0.8;
+  }
+}
+
+.mo-preview {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  box-sizing: border-box;
+  background: #0b0b0b;
+}
+@media (min-width: 1000px) {
+  .mo-preview > .mo {
+    transform: scale(2.8);
+  }
+}

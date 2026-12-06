@@ -11,6 +11,7 @@ import {
   ChevronsLeft,
   ChevronsRight,
   CloudDownload,
+  Copy,
   Download,
   ExternalLink,
   Folder,
@@ -26,6 +27,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
+import { ExportCatalogButton } from '@/components/shared/export-catalog-button';
 import { PageHeader } from '@/components/shared/page-header';
 import { ResourceGrid } from '@/components/shared/resource-grid';
 import { DataTable, type Column } from '@/components/shared/data-table';
@@ -57,13 +59,13 @@ import {
 import {
   batchDeleteResources,
   batchMirrorResources,
+  batchRestoreResources,
   batchSetResourceCategory,
   batchSetResourceFavorite,
   canStreamZipToDisk,
   downloadResourcesZip,
   listResourceIds,
   listResources,
-  restoreResource,
   softDeleteResource,
   type BatchMirrorSkipReason,
 } from '@/lib/api/resources';
@@ -141,6 +143,53 @@ function chunkIds(ids: string[], size: number): string[][] {
     chunks.push(ids.slice(i, i + size));
   }
   return chunks;
+}
+
+/**
+ * 批量收藏、移动、删除、撤销时每个请求的最大资源数。
+ * 服务端 JSON body 上限 2MB（见 apps/api/src/main.ts），按 UUID 约 40 字节/条估算，
+ * 500 条约 20KB，留足余量；服务端仓储写库也按同一量级分块。
+ */
+const BATCH_MUTATION_CHUNK_SIZE = 500;
+
+interface ChunkedBatchOutcome<T> {
+  results: T[];
+  /** 已完整执行完的批次 ID，失败时可据此撤销或缩小选择集 */
+  processedIds: string[];
+  /** 出错批次及其后续批次 ID：这些请求没有结果，可保留选中后重试 */
+  pendingIds: string[];
+  error: unknown;
+}
+
+/**
+ * 大选择集的分批提交。
+ * 「全选当前目录」可能一次选中数万条 ID，单个请求会超过服务端的 body 上限（413），
+ * 已选中的资源会整批操作失败。这里串行提交（写库本就串行，并发只会加大锁竞争），
+ * 并把已完成/未处理的 ID 交回调用方，便于如实提示数量并支持重试。
+ */
+async function runChunkedBatch<T>(
+  ids: string[],
+  run: (chunk: string[]) => Promise<T>,
+): Promise<ChunkedBatchOutcome<T>> {
+  const chunks = chunkIds(ids, BATCH_MUTATION_CHUNK_SIZE);
+  const results: T[] = [];
+  const processedIds: string[] = [];
+
+  for (let index = 0; index < chunks.length; index += 1) {
+    try {
+      results.push(await run(chunks[index]));
+      processedIds.push(...chunks[index]);
+    } catch (error) {
+      return {
+        results,
+        processedIds,
+        pendingIds: chunks.slice(index).flat(),
+        error,
+      };
+    }
+  }
+
+  return { results, processedIds, pendingIds: [], error: null };
 }
 
 type DragPayload = { type: 'resources'; ids: string[] } | { type: 'folder'; id: string };
@@ -237,8 +286,12 @@ export default function ResourcesPage() {
   const [acquisitionMode, setAcquisitionMode] = useState(initialFilters.acquisitionMode);
   // 只看收藏：与其它筛选叠加，开启时会离开当前文件夹、跨文件夹查看收藏过的资源
   const [favoriteOnly, setFavoriteOnly] = useState(initialFilters.favoriteOnly);
-  // 开启收藏视图时被清掉的文件夹位置：关闭时若用户没有主动换过文件夹，就还原回去。
-  const favoriteReturnRef = useRef<{ categoryId: string; categoryScope: 'root' | 'all' } | null>(
+  // 只看重复：同样是跨文件夹视角，方便集中清理冗余副本
+  const [duplicateOnly, setDuplicateOnly] = useState(initialFilters.duplicateOnly);
+  // 收藏/重复都会切到全库视角：记录进入前的文件夹位置，最后一个视图退出时还原。
+  // 两者可同时开启，共用一份位置；退出其中一个时不能抢先还原，否则另一个还在全库、
+  // 文件夹却被改了回来，最后一个退出时又回不到最初的文件夹。
+  const crossFolderReturnRef = useRef<{ categoryId: string; categoryScope: 'root' | 'all' } | null>(
     null,
   );
   const [sortBy, setSortBy] = useState<string>(initialFilters.sortBy);
@@ -268,6 +321,7 @@ export default function ResourcesPage() {
       categoryScope,
       acquisitionMode,
       favoriteOnly,
+      duplicateOnly,
       author: debouncedAuthor,
       dateField,
       dateFrom,
@@ -284,6 +338,7 @@ export default function ResourcesPage() {
       categoryScope,
       acquisitionMode,
       favoriteOnly,
+      duplicateOnly,
       debouncedAuthor,
       dateField,
       dateFrom,
@@ -306,6 +361,9 @@ export default function ResourcesPage() {
   const selectionContextKey = selectionScopeKey(filterState);
   const selectionContextKeyRef = useRef(selectionContextKey);
   selectionContextKeyRef.current = selectionContextKey;
+  // 批量操作可能持续数秒；完成时的乐观更新要先确认用户还停在同一视图
+  const pageRef = useRef(page);
+  pageRef.current = page;
   const selectAllRequestIdRef = useRef(0);
   useEffect(() => {
     // 筛选条件变化后，旧选择可能已不可见；作废进行中的全选并清空勾选。
@@ -331,6 +389,28 @@ export default function ResourcesPage() {
     completed: number;
     total: number;
   } | null>(null);
+
+  // 批量收藏/移动/删除在大选择集下要串行提交几十上百个请求，这段时间必须阻止重复触发：
+  // 重复删除会把“已在回收站”算成失败，给出与事实相反的提示。
+  // ref 负责同一 tick 内的同步拦截，state 只负责禁用按钮。
+  const [batchMutating, setBatchMutating] = useState(false);
+  const batchMutatingRef = useRef(false);
+  // 按 ID 记录在途撤销：批量撤销可能持续数秒，期间其它资源的撤销仍应能执行
+  const undoInFlightIdsRef = useRef<Set<string>>(new Set());
+  // 在途的单条删除：批量操作开始时若不等它落地，同一 ID 会被批次算成失败
+  const deletingIdsRef = useRef<Set<string>>(new Set());
+
+  const beginBatchMutation = useCallback(() => {
+    if (batchMutatingRef.current || deletingIdsRef.current.size > 0) return false;
+    batchMutatingRef.current = true;
+    setBatchMutating(true);
+    return true;
+  }, []);
+
+  const endBatchMutation = useCallback(() => {
+    batchMutatingRef.current = false;
+    setBatchMutating(false);
+  }, []);
 
   // 下拉选项
   const [categories, setCategories] = useState<CategoryTreeNode[]>([]);
@@ -422,8 +502,8 @@ export default function ResourcesPage() {
     // 否则前进/后退回到一个“此前曾写入过”的 URL 时，会被误判为自写而跳过应用，
     // 导致筛选状态停留在上一个视图、与 URL 不一致。
     lastSyncedSearchRef.current = null;
-    // 外部导航后不再知道用户是从哪个文件夹进入收藏视图的，丢弃待还原的位置。
-    favoriteReturnRef.current = null;
+    // 外部导航后不再知道用户是从哪个文件夹进入收藏/重复视图的，丢弃待还原的位置。
+    crossFolderReturnRef.current = null;
 
     // URL → 筛选状态（含 scope 推导）由 resource-filters 统一解释，
     // 详情页的相邻导航用的也是同一份规则。
@@ -438,6 +518,7 @@ export default function ResourcesPage() {
     setCategoryScope(filters.categoryScope);
     setAcquisitionMode(filters.acquisitionMode);
     setFavoriteOnly(filters.favoriteOnly);
+    setDuplicateOnly(filters.duplicateOnly);
     setSortBy(filters.sortBy);
     setSortOrder(filters.sortOrder);
     setDateField(filters.dateField);
@@ -649,6 +730,7 @@ export default function ResourcesPage() {
     filterState.categoryId ||
     filterState.acquisitionMode ||
     filterState.favoriteOnly ||
+    filterState.duplicateOnly ||
     filterState.author ||
     filterState.dateFrom ||
     filterState.dateTo ||
@@ -663,6 +745,17 @@ export default function ResourcesPage() {
   // “只看收藏”且没有其他条件：空列表说明还没收藏过，提示引导收藏而不是让用户改搜索词
   const favoriteOnlyView =
     filterState.favoriteOnly &&
+    !filterState.duplicateOnly &&
+    filterState.categoryScope === 'all' &&
+    !filterState.keyword &&
+    !filterState.resourceType &&
+    !filterState.categoryId &&
+    !filterState.acquisitionMode &&
+    advancedFilterCount === 0;
+  // “只看重复”且没有其他条件：空列表说明没有冗余副本，提示缘由而不是让用户改搜索词
+  const duplicateOnlyView =
+    filterState.duplicateOnly &&
+    !filterState.favoriteOnly &&
     filterState.categoryScope === 'all' &&
     !filterState.keyword &&
     !filterState.resourceType &&
@@ -682,24 +775,45 @@ export default function ResourcesPage() {
 
   // 删除操作
   /** 删除后的「撤销」：批量恢复并静默刷新，列表不重建，滚动位置不变 */
-  const handleUndoDelete = useCallback(
-    async (ids: string[]) => {
-      if (ids.length === 0) return;
-      try {
-        await Promise.all(ids.map((id) => restoreResource(id)));
-        toast.success(ids.length > 1 ? `已恢复 ${ids.length} 个资源` : '已恢复资源');
-        await fetchResources({ silent: true });
-      } catch (e) {
-        toast.error(e instanceof Error ? e.message : '撤销失败，请到回收站手动恢复');
+  const handleUndoDelete = useCallback(async (ids: string[]) => {
+    // 只跳过同一批仍在恢复中的 ID：连点同一条 toast 不会重复恢复，
+    // 但另一条无关资源的撤销不应被静默吞掉。
+    const pendingIds = ids.filter((id) => !undoInFlightIdsRef.current.has(id));
+    if (pendingIds.length === 0) return;
+    for (const id of pendingIds) undoInFlightIdsRef.current.add(id);
+    try {
+      // 大选择集按批恢复：逐条并发恢复几万个资源会打满连接并大量失败
+      const { results, error } = await runChunkedBatch(pendingIds, (chunk) =>
+        batchRestoreResources(chunk),
+      );
+      const restored = results.reduce((sum, result) => sum + result.restored, 0);
+
+      if (error) {
+        const message = error instanceof Error ? error.message : '撤销失败，请到回收站手动恢复';
+        toast.error(restored > 0 ? `已恢复 ${restored} 个资源，后续批次失败` : message, {
+          description: restored > 0 ? `${message}；其余资源请到回收站手动恢复` : undefined,
+        });
+      } else if (restored === 0) {
+        toast.error('撤销失败，请到回收站手动恢复');
+      } else {
+        toast.success(restored > 1 ? `已恢复 ${restored} 个资源` : '已恢复资源');
       }
-    },
-    [fetchResources],
-  );
+
+      await fetchResourcesRef.current({ silent: true }).catch(() => {});
+    } finally {
+      for (const id of pendingIds) undoInFlightIdsRef.current.delete(id);
+    }
+  }, []);
 
   // 单条删除：不再二次确认，直接删除并给出可撤销的提示
-  const deletingIdsRef = useRef<Set<string>>(new Set());
   const handleSingleDelete = useCallback(
     async (id: string) => {
+      // 批量操作进行中不要再插入单条删除：同一 ID 会被批次算成“失败”，
+      // 并且部分失败会让整批失去一键撤销。
+      if (batchMutatingRef.current) {
+        toast.info('正在处理批量操作，请稍候');
+        return;
+      }
       // 防抖：连点同一个垃圾桶时不重复发请求
       if (deletingIdsRef.current.has(id)) return;
       deletingIdsRef.current.add(id);
@@ -742,6 +856,11 @@ export default function ResourcesPage() {
   );
 
   const resourceKeyExtractor = useCallback((r: ResourceListItem) => r.id, []);
+
+  const resourceSelectionLabel = useCallback(
+    (resource: ResourceListItem) => `选择资源 ${resource.title || resource.originalFilename}`,
+    [],
+  );
 
   /** 切换单个资源的选中状态 */
   const toggleSelection = useCallback((id: string) => {
@@ -797,8 +916,8 @@ export default function ResourcesPage() {
   }, []);
 
   const handleCategoryChange = useCallback((value: string) => {
-    // 用户显式选了分类：以当前选择为准，退出收藏视图时不要再还原到进入前的文件夹。
-    favoriteReturnRef.current = null;
+    // 用户显式选了分类：以当前选择为准，退出收藏/重复视图时不要再还原到进入前的文件夹。
+    crossFolderReturnRef.current = null;
     if (value === ALL_CATEGORIES_VALUE) {
       setCategoryId('');
       setCategoryScope('all');
@@ -816,24 +935,48 @@ export default function ResourcesPage() {
   const toggleFavoriteOnly = useCallback(() => {
     if (favoriteOnly) {
       setFavoriteOnly(false);
-      // 退出收藏视图时还原进入前的文件夹；期间用户若自己换过文件夹（categoryId 不再为空），
-      // 或主动选了根目录，就以当前选择为准，不覆盖。
-      const saved = favoriteReturnRef.current;
-      favoriteReturnRef.current = null;
-      if (saved && !categoryId && categoryScope === 'all') {
-        setCategoryId(saved.categoryId);
-        setCategoryScope(saved.categoryScope);
+      // 另一个跨文件夹视图仍在生效时保持全库；等它也退出时再统一还原。
+      if (!duplicateOnly) {
+        const saved = crossFolderReturnRef.current;
+        crossFolderReturnRef.current = null;
+        // 期间用户若自己换过文件夹（categoryId 不再为空），或主动选了根目录，
+        // 就以当前选择为准，不覆盖。
+        if (saved && !categoryId && categoryScope === 'all') {
+          setCategoryId(saved.categoryId);
+          setCategoryScope(saved.categoryScope);
+        }
       }
       return;
     }
     // 收藏是跨文件夹的视角：开启时必须连 categoryId 一起清掉。
     // 只切 scope=all 不够——buildFilterParams 在 categoryId 非空时优先发 categoryId，
     // 请求会同时带 categoryId 与 isFavorite=true，只能看到当前文件夹里的收藏。
-    favoriteReturnRef.current = { categoryId, categoryScope };
+    if (!duplicateOnly) crossFolderReturnRef.current = { categoryId, categoryScope };
     setFavoriteOnly(true);
     setCategoryId('');
     setCategoryScope('all');
-  }, [favoriteOnly, categoryId, categoryScope]);
+  }, [favoriteOnly, duplicateOnly, categoryId, categoryScope]);
+
+  const toggleDuplicateOnly = useCallback(() => {
+    if (duplicateOnly) {
+      setDuplicateOnly(false);
+      // 与退出收藏视图同一套还原规则；另一个跨文件夹视图仍生效时保持全库。
+      if (!favoriteOnly) {
+        const saved = crossFolderReturnRef.current;
+        crossFolderReturnRef.current = null;
+        if (saved && !categoryId && categoryScope === 'all') {
+          setCategoryId(saved.categoryId);
+          setCategoryScope(saved.categoryScope);
+        }
+      }
+      return;
+    }
+    // 重复项可能散落在任意文件夹：开启时清掉文件夹条件，否则只能看见当前文件夹里的副本。
+    if (!favoriteOnly) crossFolderReturnRef.current = { categoryId, categoryScope };
+    setDuplicateOnly(true);
+    setCategoryId('');
+    setCategoryScope('all');
+  }, [duplicateOnly, favoriteOnly, categoryId, categoryScope]);
 
   const clearAdvancedFilters = useCallback(() => {
     setAuthor('');
@@ -953,35 +1096,50 @@ export default function ResourcesPage() {
     ids: string[],
     targetCategoryId: string,
   ): Promise<boolean> => {
-    let result: {
-      resourceIds: string[];
-      categoryId: string | null;
-      updated: number;
-      failed: number;
-    };
+    if (!beginBatchMutation()) {
+      if (deletingIdsRef.current.size > 0) toast.info('正在删除资源，请稍候');
+      return false;
+    }
     try {
-      result = await batchSetResourceCategory(ids, targetCategoryId || null);
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : '移动失败');
-      return false;
-    }
+      const { results, error } = await runChunkedBatch(ids, (chunk) =>
+        batchSetResourceCategory(chunk, targetCategoryId || null),
+      );
+      const updated = results.reduce((sum, result) => sum + result.updated, 0);
+      const failed = results.reduce((sum, result) => sum + result.failed, 0);
 
-    if (result.updated > 0 && result.failed === 0) {
-      toast.success(`已移动 ${result.updated} 个资源`);
-    } else if (result.updated > 0) {
-      toast.success(`已移动 ${result.updated} 个资源，${result.failed} 个失败`);
-    } else {
-      // 全部失败：保留选中状态并让对话框保持打开，便于用户重试
-      toast.error(`移动失败，${result.failed} 个资源未能移动`);
-      return false;
-    }
+      const refreshAfterPartialMove = async () => {
+        // 已处理的批次仍要反映到列表上；刷新失败不应让移动看起来失败。
+        // 用最新视图的 fetchResources，避免用户已切筛选/翻页时被旧闭包覆盖。
+        await reloadCategories().catch(() => {});
+        await fetchResourcesRef.current({ silent: true }).catch(() => {});
+      };
 
-    setSelectedIds(new Set());
-    // 移动已成功，刷新列表/文件夹树属于尽力而为的后置刷新；刷新失败不应让移动看起来失败
-    await reloadCategories().catch(() => {});
-    // 静默刷新：移动后列表就地更新，不打断当前滚动位置
-    await fetchResources({ silent: true }).catch(() => {});
-    return true;
+      if (error) {
+        const message = error instanceof Error ? error.message : '移动失败';
+        // 不承诺选择集状态：用户可能在操作期间改筛选/清除选择；重试只需重新勾选
+        toast.error(updated > 0 ? `已移动 ${updated} 个资源，后续批次提交失败` : message, {
+          description: updated > 0 ? `${message}；未处理的资源未做修改，可重试` : undefined,
+        });
+        if (updated > 0) await refreshAfterPartialMove();
+        return false;
+      }
+
+      if (updated > 0 && failed === 0) {
+        toast.success(`已移动 ${updated} 个资源`);
+      } else if (updated > 0) {
+        toast.success(`已移动 ${updated} 个资源，${failed} 个失败`);
+      } else {
+        // 全部失败：保留选中状态并让对话框保持打开，便于用户重试
+        toast.error(`移动失败，${failed} 个资源未能移动`);
+        return false;
+      }
+
+      setSelectedIds(new Set());
+      await refreshAfterPartialMove();
+      return true;
+    } finally {
+      endBatchMutation();
+    }
   };
 
   const handleSaveFolder = async () => {
@@ -1027,6 +1185,12 @@ export default function ResourcesPage() {
         setCategoryId(folderDeleteTarget.parentId ?? '');
         setCategoryScope('root');
       }
+      // 收藏/重复视图里仍能看到文件夹网格：待还原的文件夹可能就在这里被删掉，
+      // 退出视图时不能再把 categoryId 还原成已不存在的分类（列表会空白且筛选框失配）。
+      // 子分类只会被 SetNull 变成根文件夹、不会随之删除，所以只有精确删中它才需要丢弃。
+      if (crossFolderReturnRef.current?.categoryId === folderDeleteTarget.id) {
+        crossFolderReturnRef.current = null;
+      }
       setFolderDeleteTarget(null);
       await reloadCategories();
     } catch (e) {
@@ -1049,20 +1213,42 @@ export default function ResourcesPage() {
   const handleBatchFavorite = async (isFavorite: boolean) => {
     const ids = Array.from(selectedIds);
     if (ids.length === 0) return;
+    if (!beginBatchMutation()) {
+      if (deletingIdsRef.current.size > 0) toast.info('正在删除资源，请稍候');
+      return;
+    }
 
     try {
-      const result = await batchSetResourceFavorite(ids, isFavorite);
-      if (result.failed > 0) {
-        toast.success(
-          `${isFavorite ? '已收藏' : '已取消收藏'} ${result.updated} 个资源，${result.failed} 个失败`,
-        );
+      const verb = isFavorite ? '已收藏' : '已取消收藏';
+      const { results, error } = await runChunkedBatch(ids, (chunk) =>
+        batchSetResourceFavorite(chunk, isFavorite),
+      );
+      const updated = results.reduce((sum, result) => sum + result.updated, 0);
+      const failed = results.reduce((sum, result) => sum + result.failed, 0);
+
+      if (error) {
+        const message = error instanceof Error ? error.message : '批量收藏操作失败';
+        // 不承诺选择集状态：用户可能在操作期间改筛选/清除选择；重试只需重新勾选
+        toast.error(updated > 0 ? `${verb} ${updated} 个资源，后续批次提交失败` : message, {
+          description: updated > 0 ? `${message}；未处理的资源未做修改，可重试` : undefined,
+        });
+      } else if (updated === 0 && failed > 0) {
+        // 服务端成功响应但一条都没更新（例如资源已被其它客户端删除），不能报成功
+        toast.error(`${isFavorite ? '收藏' : '取消收藏'}失败，${failed} 个资源未能更新`);
+        // 保留选中，刷新后便于用户核对/重试
       } else {
-        toast.success(`${isFavorite ? '已收藏' : '已取消收藏'} ${result.updated} 个资源`);
+        if (failed > 0) {
+          toast.success(`${verb} ${updated} 个资源，${failed} 个失败`);
+        } else {
+          toast.success(`${verb} ${updated} 个资源`);
+        }
+        setSelectedIds(new Set());
       }
-      setSelectedIds(new Set());
-      await fetchResources({ silent: true });
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : '批量收藏操作失败');
+
+      // 已处理的批次要反映到列表上；刷新失败不应让收藏看起来失败
+      await fetchResourcesRef.current({ silent: true }).catch(() => {});
+    } finally {
+      endBatchMutation();
     }
   };
 
@@ -1270,37 +1456,88 @@ export default function ResourcesPage() {
 
   const confirmDelete = async () => {
     const ids = Array.from(selectedIds);
+    // 记录提交时的视图：批量删除可能持续数秒，完成时用户可能已切筛选/翻页
+    const viewContextKey = selectionContextKey;
+    const pageAtStart = page;
     if (ids.length === 0) {
       setBatchDeleteOpen(false);
       return;
     }
+    if (!beginBatchMutation()) {
+      // 对话框可能在其它批量操作开始前就已打开；保持打开并提示，避免静默无响应
+      toast.info(
+        deletingIdsRef.current.size > 0 ? '正在删除资源，请稍候' : '上一批操作还在处理中，请稍候',
+      );
+      return;
+    }
     try {
-      const result = await batchDeleteResources(ids);
-      if (result.deleted > 0 && result.failed === 0) {
-        toast.success(`已将 ${result.deleted} 个资源移到回收站`, {
+      const { results, processedIds, pendingIds, error } = await runChunkedBatch(ids, (chunk) =>
+        batchDeleteResources(chunk),
+      );
+      const deleted = results.reduce((sum, result) => sum + result.deleted, 0);
+      const failed = results.reduce((sum, result) => sum + result.failed, 0);
+
+      if (error) {
+        const message = error instanceof Error ? error.message : '删除失败';
+        const viewUnchanged = selectionContextKeyRef.current === viewContextKey;
+        toast.error(deleted > 0 ? `已将 ${deleted} 个资源移到回收站，后续批次提交失败` : message, {
+          description:
+            deleted > 0
+              ? [
+                  message,
+                  viewUnchanged
+                    ? '未处理的资源已重新选中，可重试'
+                    : '视图已切换，未处理的资源需回到原视图重新选择',
+                  failed > 0 ? '部分资源未能删除，可在回收站核对' : null,
+                ]
+                  .filter((part): part is string => part !== null)
+                  .join('；')
+              : undefined,
+          // 已处理批次里有被跳过的 ID 时无法确定是哪几条，撤销可能误恢复本就在回收站的资源
+          action:
+            deleted > 0 && failed === 0
+              ? { label: '撤销', onClick: () => void handleUndoDelete(processedIds) }
+              : undefined,
+        });
+        // 视图已变时不要把旧筛选的 ID 塞回选择集
+        if (viewUnchanged) {
+          setSelectedIds(new Set(pendingIds));
+        }
+        await fetchResourcesRef.current({ silent: true }).catch(() => {});
+        return;
+      }
+
+      if (deleted > 0 && failed === 0) {
+        toast.success(`已将 ${deleted} 个资源移到回收站`, {
           action: { label: '撤销', onClick: () => void handleUndoDelete(ids) },
         });
-      } else if (result.deleted > 0 && result.failed > 0) {
+      } else if (deleted > 0 && failed > 0) {
         // 部分失败时无法确定具体是哪几条，交给下面的静默刷新对齐
-        toast.success(`已将 ${result.deleted} 个资源移到回收站，${result.failed} 个失败`);
+        toast.success(`已将 ${deleted} 个资源移到回收站，${failed} 个失败`);
       } else {
-        toast.error(`删除失败，${result.failed} 个资源未能删除`);
+        toast.error(`删除失败，${failed} 个资源未能删除`);
       }
       setSelectedIds(new Set());
 
-      // 全部成功时先本地移除，列表不卸载 → 滚动位置保持
-      if (result.deleted > 0 && result.failed === 0) {
+      // 全部成功时先本地移除，列表不卸载 → 滚动位置保持。
+      // 只有视图未变时乐观更新才成立；否则交给紧随其后的最新视图刷新。
+      if (deleted > 0 && failed === 0 && selectionContextKeyRef.current === viewContextKey) {
         const removed = new Set(ids);
         setResources((prev) => prev.filter((item) => !removed.has(item.id)));
         setTotal((prev) => Math.max(0, prev - removed.size));
-        if (page > 1 && resources.every((item) => removed.has(item.id))) {
-          setPage(page - 1);
+        if (
+          pageRef.current === pageAtStart &&
+          pageAtStart > 1 &&
+          resources.every((item) => removed.has(item.id))
+        ) {
+          setPage(pageAtStart - 1);
         }
       }
-      await fetchResources({ silent: true });
+      await fetchResourcesRef.current({ silent: true }).catch(() => {});
     } catch (e) {
       toast.error(e instanceof Error ? e.message : '删除失败');
     } finally {
+      endBatchMutation();
       setBatchDeleteOpen(false);
     }
   };
@@ -1319,8 +1556,32 @@ export default function ResourcesPage() {
             ) : (
               <ResourcePreview resource={r} variant="compact" className="h-9 w-12" />
             )}
-            {/* 点击行为统一交给行级 onRowClick，避免 columns 依赖 isSelectionActive 而整表重建 */}
+            {/* 点击行为统一交给行级 onRowClick。重复角标是例外：批量态下要渲染成纯标记，
+                因此 columns 依赖 isSelectionActive —— 它是布尔值，连续勾选期间不变，
+                只在进入/退出批量态时重建一次，不会随每次勾选重建整表。 */}
             <span className="font-medium">{r.title || r.originalFilename}</span>
+            {r.duplicateOfId &&
+              (isSelectionActive ? (
+                // 批量选择态下点击应为“选中”，与卡片视图一致；渲染成链接会绕过
+                // DataTable 的行点击直接跳走，并丢掉当前选择集。
+                <span
+                  className="inline-flex shrink-0 items-center gap-0.5 rounded bg-warning/10 px-1.5 py-0.5 text-[11px] text-warning"
+                  title="与另一条资源内容重复"
+                >
+                  <Copy className="h-3 w-3" />
+                  重复
+                </span>
+              ) : (
+                <Link
+                  href={`/resources/${r.duplicateOfId}${contextQuery ? `?${contextQuery}` : ''}`}
+                  onClick={(event) => event.stopPropagation()}
+                  className="inline-flex shrink-0 items-center gap-0.5 rounded bg-warning/10 px-1.5 py-0.5 text-[11px] text-warning hover:underline"
+                  title="与另一条资源内容重复，点击查看原资源"
+                >
+                  <Copy className="h-3 w-3" />
+                  重复
+                </Link>
+              ))}
           </div>
         ),
       },
@@ -1370,7 +1631,8 @@ export default function ResourcesPage() {
         render: (r) => <span className="text-muted-foreground">{formatDate(r.createdAt)}</span>,
       },
     ],
-    [],
+    // 批量态决定重复角标是链接还是纯标记；contextQuery 供原资源详情页保持当前筛选视图。
+    [isSelectionActive, contextQuery],
   );
 
   const rowActions = useCallback(
@@ -1485,6 +1747,22 @@ export default function ResourcesPage() {
             只看收藏
           </Button>
 
+          <Button
+            variant={duplicateOnly ? 'secondary' : 'outline'}
+            size="sm"
+            className="gap-1"
+            aria-pressed={duplicateOnly}
+            title={
+              duplicateOnly
+                ? '退出重复视图'
+                : '跨文件夹显示所有与其它资源内容重复的资源，便于清理冗余副本'
+            }
+            onClick={toggleDuplicateOnly}
+          >
+            <Copy className={cn('h-4 w-4', duplicateOnly && 'text-warning')} />
+            只看重复
+          </Button>
+
           <Select value={`${sortBy}:${sortOrder}`} onValueChange={handleSortChange}>
             <SelectTrigger className="w-36">
               <SelectValue placeholder="排序" />
@@ -1516,6 +1794,11 @@ export default function ResourcesPage() {
           </Button>
 
           <div className="ml-auto flex items-center gap-1">
+            <ExportCatalogButton
+              params={buildFilterParams(filterState)}
+              total={total}
+              disabled={loading}
+            />
             <Button
               variant={isSelectionActive ? 'default' : 'outline'}
               size="sm"
@@ -1848,7 +2131,7 @@ export default function ResourcesPage() {
               variant="outline"
               size="sm"
               onClick={() => handleBatchFavorite(true)}
-              disabled={selectedIds.size === 0}
+              disabled={selectedIds.size === 0 || batchMutating}
             >
               <Heart className="mr-1 h-4 w-4" />
               收藏
@@ -1857,7 +2140,7 @@ export default function ResourcesPage() {
               variant="outline"
               size="sm"
               onClick={() => handleBatchFavorite(false)}
-              disabled={selectedIds.size === 0}
+              disabled={selectedIds.size === 0 || batchMutating}
             >
               <HeartOff className="mr-1 h-4 w-4" />
               取消收藏
@@ -1866,7 +2149,7 @@ export default function ResourcesPage() {
               variant="destructive"
               size="sm"
               onClick={handleBatchDelete}
-              disabled={selectedIds.size === 0}
+              disabled={selectedIds.size === 0 || batchMutating}
             >
               <Trash2 className="mr-1 h-4 w-4" />
               批量删除
@@ -1892,7 +2175,9 @@ export default function ResourcesPage() {
             hasActiveFilters
               ? favoriteOnlyView
                 ? '还没有收藏的资源：在全部资源里勾选后点“收藏”，就能在这里集中查看'
-                : '没有匹配的资源，请调整搜索条件'
+                : duplicateOnlyView
+                  ? '没有发现重复资源：上传同一文件、或从多个来源同步到同一文件时，副本会出现在这里'
+                  : '没有匹配的资源，请调整搜索条件'
               : categoryScope === 'root'
                 ? '根目录暂无资源，可切换到全部资源查看已放入文件夹的资源'
                 : '上传文件以开始管理您的资源库'
@@ -1934,6 +2219,7 @@ export default function ResourcesPage() {
                 keyExtractor={resourceKeyExtractor}
                 selectedIds={selectedIds}
                 onSelectionChange={setSelectedIds}
+                getSelectionLabel={resourceSelectionLabel}
                 onRowClick={handleRowClick}
                 rowActions={rowActions}
               />
@@ -2179,7 +2465,7 @@ export default function ResourcesPage() {
             </Button>
             <Button
               onClick={handleMoveResources}
-              disabled={selectedIds.size === 0 || !moveTargetCategoryId}
+              disabled={selectedIds.size === 0 || !moveTargetCategoryId || batchMutating}
             >
               移动
             </Button>

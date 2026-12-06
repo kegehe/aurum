@@ -76,12 +76,14 @@ export const envValidationSchema = Joi.object({
   // GitHub API Token（可选）：github 来源同步使用；未配置时匿名访问（限额 60 次/小时）
   GITHUB_TOKEN: Joi.string().allow('').optional(),
 })
-  .custom((value: { WORKER_STALE_JOB_TIMEOUT_MS: number; WORKER_MAX_EXECUTION_MS: number }, helpers) => {
-    if (value.WORKER_MAX_EXECUTION_MS <= value.WORKER_STALE_JOB_TIMEOUT_MS) {
-      return helpers.error('any.invalid');
-    }
-    return value;
-  })
+  .custom(
+    (value: { WORKER_STALE_JOB_TIMEOUT_MS: number; WORKER_MAX_EXECUTION_MS: number }, helpers) => {
+      if (value.WORKER_MAX_EXECUTION_MS <= value.WORKER_STALE_JOB_TIMEOUT_MS) {
+        return helpers.error('any.invalid');
+      }
+      return value;
+    },
+  )
   .messages({
     'any.invalid': 'WORKER_MAX_EXECUTION_MS must be greater than WORKER_STALE_JOB_TIMEOUT_MS',
   });

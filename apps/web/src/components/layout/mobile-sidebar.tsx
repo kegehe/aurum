@@ -13,7 +13,6 @@ import {
   BarChart3,
   Settings,
   Sparkles,
-  ClipboardCheck,
   Palette,
   ShieldCheck,
 } from 'lucide-react';
@@ -40,7 +39,6 @@ const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
   BarChart3,
   Settings,
   Sparkles,
-  ClipboardCheck,
   Palette,
   ShieldCheck,
 };

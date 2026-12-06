@@ -12,9 +12,4 @@ export class CreateCandidateDto {
   @IsString()
   @MaxLength(1000)
   rationale?: string;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(100)
-  generationKey?: string;
 }

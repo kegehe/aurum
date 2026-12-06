@@ -17,9 +17,7 @@ export function EmptyState({ icon, title, description, action }: EmptyStateProps
         {icon ?? <FolderOpen className="h-12 w-12" />}
       </div>
       <h3 className="mb-1 text-lg font-medium">{title}</h3>
-      {description && (
-        <p className="mb-4 max-w-md text-sm text-muted-foreground">{description}</p>
-      )}
+      {description && <p className="mb-4 max-w-md text-sm text-muted-foreground">{description}</p>}
       {action && (
         <Button onClick={action.onClick} variant="outline" size="sm">
           {action.label}

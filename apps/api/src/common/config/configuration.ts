@@ -32,8 +32,8 @@ export default () => ({
   },
   /**
    * 本进程承担哪部分工作。单进程部署（默认）两者皆 true；
-   * 拆出独立 Worker 时：API 设 EXECUTION_ENABLED=false（只入队），
-   * Worker 设 INGESTION_ENABLED=false（只跑处理任务）。
+   * 拆出独立 Worker 时：API 设 EXECUTION_ENABLED=false（只入队，含设计任务的
+   * AI 生成与 Playwright 渲染），Worker 设 INGESTION_ENABLED=false（只跑处理任务）。
    */
   execution: {
     processingEnabled: !isDisabled(process.env.EXECUTION_ENABLED),

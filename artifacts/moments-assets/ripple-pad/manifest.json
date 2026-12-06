@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-ripple-pad",
+  "name": "微交互 · 涟漪面板",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Ripple Pad（涟漪面板）：一块深色圆角底板上，五圈涟漪同源扩散到 96px 直径就消失，相位各错 360ms。用宽高动画而不是 scale，否则 1px 描边会跟着放大成粗边。",
+  "whenToUse": "需要「一块深色圆角底板上，五圈涟漪同源扩散到 96px 直径就消失，相位各错 360ms」这类反馈时；触发方式为 continuous，时长 1800ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Ripple Pad",
+    "涟漪",
+    "扩散",
+    "雷达"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/ripple-pad.tsx",
+      "target": "components/moments/ripple-pad.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/ripple-pad.css",
+      "target": "components/moments/ripple-pad.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "涟漪面板",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "1800ms",
+    "easing": "ease-out",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "一块深色圆角底板上，五圈涟漪同源扩散到 96px 直径就消失，相位各错 360ms。用宽高动画而不是 scale，否则 1px 描边会跟着放大成粗边。",
+    "usage": "用于涟漪面板这类微反馈；1800ms / ease-out",
+    "examples": [
+      "<RipplePad />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

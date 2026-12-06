@@ -8,7 +8,7 @@ const NAV_HREFS: readonly string[] = NAV_ITEMS.flatMap((group) =>
 /**
  * 判断导航项是否处于选中态。
  * 单个导航项的子路径会归属到该项，但若存在更具体的导航项匹配同一路径，
- * 则让位给更具体的那一项（例如 /design-library/review 不应同时点亮 /design-library）。
+ * 则让位给更具体的那一项。
  */
 export function isNavItemActive(pathname: string, href: string): boolean {
   const matched = pathname === href || (href !== '/dashboard' && pathname.startsWith(`${href}/`));

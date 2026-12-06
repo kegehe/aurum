@@ -19,7 +19,6 @@ import {
   canonicalJson,
   contentHash,
   createDependencies,
-  ensureDraftExists,
   getCandidateContent,
   isRecord,
   normalizeAiComponentContent,
@@ -49,12 +48,7 @@ import { CreateDesignDocumentDto } from './dto/create-design-document.dto';
 import type { DesignKind, DomainPatch, JsonRecord } from './design.types';
 import { AI_REPAIR_ATTEMPTS, DesignAgentService } from './design-agent.service';
 import type { GeneratedDesignCandidate } from './design-agent.service';
-import { GenerateAiCandidatesDto } from './dto/generate-ai-candidates.dto';
-import {
-  ControlledRendererService,
-  FIXTURE_VERSION,
-  VIEWPORT_ORDER,
-} from './controlled-renderer.service';
+import { ControlledRendererService, FIXTURE_VERSION } from './controlled-renderer.service';
 import {
   STORAGE_SERVICE,
   type IStorageService,
@@ -66,12 +60,18 @@ import {
 } from './design-media.service';
 import { getMediaDescriptor, type MediaDescriptor } from './design-media';
 
-const ACTIVE_CANDIDATE_LIMIT = 3;
 const POLICY_VERSION = 'aurum.publish.v1';
 /** 受控渲染器标识。改动渲染逻辑时递增，它会参与渲染任务的幂等键。 */
 const RENDERER_ID = 'playwright-controlled-fixture/v2';
 const TASK_LEASE_MS = 5 * 60 * 1000;
-type AiTaskInput = JsonRecord & { draftId: string; intent: string; count: number };
+/**
+ * 过期租约回收的最小间隔。
+ *
+ * 轮询本身是 1 秒一次，但租约长达 5 分钟，回收不需要秒级精度。节流前空闲进程
+ * 每秒都会发 1 次 findMany + 2 次 updateMany；SQLite 只有一把写锁，这两条命中
+ * 0 行的 UPDATE 会和上传、下载、界面保存等正常写操作抢锁。
+ */
+const LEASE_RECOVERY_INTERVAL_MS = 30 * 1000;
 type AiComposeInput = JsonRecord & {
   kind: DesignKind;
   intent: string;
@@ -95,6 +95,8 @@ type AiAutoComposeInput = JsonRecord & {
 @Injectable()
 export class DesignService {
   private readonly logger = new Logger(DesignService.name);
+  /** 下一次允许执行过期租约回收的时间戳；0 表示启动后第一轮立即回收。 */
+  private nextLeaseRecoveryAt = 0;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -241,23 +243,11 @@ export class DesignService {
   }
 
   /**
-   * 以下四个发布方法保留为委托入口，维持控制器的既有契约不变。
+   * 发布方法保留为委托入口，维持一键发布链路的既有契约不变。
    * 实现落在 `DesignPublishService`。
    */
-  async createChangeSet(draftIds: string[]) {
-    return this.publish.createChangeSet(draftIds);
-  }
-
-  async publishChangeSet(changeSetId: string) {
-    return this.publish.publishChangeSet(changeSetId);
-  }
-
   async publishDraft(draftId: string) {
     return this.publish.publishDraft(draftId);
-  }
-
-  async restoreVersion(documentId: string, restoredVersionId: string) {
-    return this.publish.restoreVersion(documentId, restoredVersionId);
   }
 
   async createDocument(dto: CreateDesignDocumentDto) {
@@ -318,11 +308,7 @@ export class DesignService {
     });
   }
 
-  async createCandidate(
-    draftId: string,
-    dto: CreateCandidateDto,
-    options: { slotAlreadyReserved?: boolean; taskId?: string; leaseToken?: string } = {},
-  ) {
+  async createCandidate(draftId: string, dto: CreateCandidateDto) {
     const draft = await this.getEditableDraft(draftId);
     const content = validateDesignContent(draft.document.kind as DesignKind, dto.content);
     await assertDependenciesPublished(this.prisma, content, draft.documentId);
@@ -339,166 +325,101 @@ export class DesignService {
       ],
     };
 
-    try {
-      return await this.prisma.$transaction(async (tx) => {
-        if (options.taskId && options.leaseToken) {
-          const owned = await tx.designTask.updateMany({
-            where: {
-              id: options.taskId,
-              status: 'running',
-              leaseToken: options.leaseToken,
-              leaseExpiresAt: { gt: new Date() },
-            },
-            data: { leaseExpiresAt: new Date(Date.now() + TASK_LEASE_MS) },
-          });
-          if (owned.count !== 1) {
-            throw new ConflictException('AI 任务已取消、超时或被其他工作进程接管');
-          }
-        }
-        if (!options.slotAlreadyReserved) await this.reserveCandidateSlots(tx, draftId, 1);
-        const candidate = await tx.candidateProposal.create({
-          data: {
-            draftId,
-            baseVersionId: draft.baseVersionId,
-            label: dto.label.trim(),
-            rationale: dto.rationale?.trim(),
-            patch: canonicalJson(patch),
-            structuredDiff: canonicalJson(structuredDiff),
-            impactReport: canonicalJson({
-              changedPaths: structuredDiff.map((item) => item.path),
-              dependencyChange: getPinnedDependencies(content).length > 0,
-            }),
-            status: 'generated',
-            generationKey: dto.generationKey,
-          },
-        });
-        // 这条记录只覆盖结构校验，刻意**不写成 succeeded**：
-        // selectCandidate / publishDraft 只认最近一次真正的门禁 run（succeeded/failed），
-        // 一条什么都没测却宣称 passed 的记录不能参与那个判断。
-        await tx.validationRun.create({
-          data: {
-            candidateId: candidate.id,
-            status: 'skipped',
-            policyVersion: POLICY_VERSION,
-            result: canonicalJson({
-              scope: 'structural',
-              schema: 'passed',
-              dependencies: 'passed',
-              note: '创建候选时仅执行结构化规范与依赖校验；渲染与门禁结果见 render_validate 任务',
-            }),
-            finishedAt: new Date(),
-          },
-        });
-        return candidate;
-      });
-    } catch (error) {
-      if (isUniqueError(error) && dto.generationKey) {
-        const existing = await this.prisma.candidateProposal.findFirst({
-          where: { draftId, generationKey: dto.generationKey },
-        });
-        if (existing) return existing;
-      }
-      throw error;
-    }
-  }
-
-  async queueAiCandidates(draftId: string, dto: GenerateAiCandidatesDto) {
-    const draft = await this.getEditableDraft(draftId);
-    const count = dto.count ?? 3;
     return this.prisma.$transaction(async (tx) => {
-      await this.reserveCandidateSlots(tx, draftId, count);
-      return tx.designTask.create({
+      const candidate = await tx.candidateProposal.create({
         data: {
-          sessionId: draft.sessionId,
-          taskType: 'ai_generate',
-          status: 'pending',
-          input: canonicalJson({
-            draftId,
-            intent: dto.intent.trim(),
-            count,
-            baseVersionId: draft.baseVersionId,
+          draftId,
+          baseVersionId: draft.baseVersionId,
+          label: dto.label.trim(),
+          rationale: dto.rationale?.trim(),
+          patch: canonicalJson(patch),
+          structuredDiff: canonicalJson(structuredDiff),
+          impactReport: canonicalJson({
+            changedPaths: structuredDiff.map((item) => item.path),
+            dependencyChange: getPinnedDependencies(content).length > 0,
           }),
+          status: 'generated',
         },
       });
-    });
-  }
-
-  async listCandidates(draftId: string) {
-    await ensureDraftExists(this.prisma, draftId);
-    return this.prisma.candidateProposal.findMany({
-      where: { draftId },
-      include: { validationRuns: { orderBy: { createdAt: 'desc' } } },
-      orderBy: { createdAt: 'asc' },
+      // 这条记录只覆盖结构校验，刻意**不写成 succeeded**：
+      // selectCandidate / publishDraft 只认最近一次真正的门禁 run（succeeded/failed），
+      // 一条什么都没测却宣称 passed 的记录不能参与那个判断。
+      await tx.validationRun.create({
+        data: {
+          candidateId: candidate.id,
+          status: 'skipped',
+          policyVersion: POLICY_VERSION,
+          result: canonicalJson({
+            scope: 'structural',
+            schema: 'passed',
+            dependencies: 'passed',
+            note: '创建候选时仅执行结构化规范与依赖校验；渲染与门禁结果见 render_validate 任务',
+          }),
+          finishedAt: new Date(),
+        },
+      });
+      return candidate;
     });
   }
 
   /**
-   * 删除一个尚未被采用的候选方案。
+   * 回收一次渲染写入、但最终没有落库的产物（尽力而为，不抛异常）。
    *
-   * 存在的必要性：人工候选在 createCandidate 里占掉一个候选名额，而名额原先
-   * **只会被 AI 路径释放**（releaseCandidateSlots 的三个调用点全在 AI 分支），
-   * 加上没有删除入口，`ACTIVE_CANDIDATE_LIMIT = 3` 意味着同一草稿连续 3 次
-   * 门禁或渲染失败就永久锁死，唯一出路是重建草稿。
-   *
-   * 顺带回收 storage 产物：候选删除会级联清掉 PreviewSnapshot / DesignTask 等
-   * 数据库行，但**不级联 storage 对象**，预览 PNG 会变成孤儿。
+   * 为什么不能直接删：key 是内容寻址的，同一候选重渲染可能复用上次成功渲染的
+   * 同一 key。那个文件仍被 PreviewSnapshot 或任务 result 引用，删掉会让预览直接
+   * 404。所以先查引用，只删无人认领的。
    */
-  async deleteCandidate(candidateId: string) {
-    const candidate = await this.prisma.candidateProposal.findUnique({
-      where: { id: candidateId },
-      include: {
-        draft: { include: { changeSetMemberships: { include: { changeSet: true } } } },
-        previewSnapshots: { select: { storagePath: true } },
-        tasks: { select: { result: true } },
-      },
-    });
-    if (!candidate) throw new NotFoundException(`候选方案 ${candidateId} 不存在`);
-    if (['selected', 'published'].includes(candidate.status)) {
-      throw new BadRequestException('已选择或已发布的候选方案不能删除');
-    }
-    if (
-      candidate.draft.changeSetMemberships.some(
-        (membership) => membership.changeSet.status !== 'published',
-      )
-    ) {
-      throw new ConflictException('候选方案已加入待发布 ChangeSet，已冻结');
-    }
-
-    const keys = new Set<string>();
-    for (const snapshot of candidate.previewSnapshots) {
-      if (snapshot.storagePath) keys.add(snapshot.storagePath);
-    }
-    for (const task of candidate.tasks) {
-      const result = parseContent(task.result ?? '{}');
-      if (!Array.isArray(result.previews)) continue;
-      for (const preview of result.previews) {
-        if (!isJsonRecord(preview)) continue;
-        if (typeof preview.snapshotKey === 'string') keys.add(preview.snapshotKey);
-        if (typeof preview.diffKey === 'string') keys.add(preview.diffKey);
+  private async discardUnreferencedArtifacts(
+    artifacts: { candidateId: string; leaseToken: string; keys: string[] } | null,
+  ): Promise<void> {
+    if (!artifacts?.keys.length) return;
+    const keys = [...new Set(artifacts.keys)];
+    try {
+      const [snapshots, tasks, otherRunner] = await Promise.all([
+        this.prisma.previewSnapshot.findMany({
+          where: { storagePath: { in: keys } },
+          select: { storagePath: true },
+        }),
+        // result 是 JSON 字符串，没法按 key 过滤；但 key 的 variant 里带
+        // candidateId，不会与其他候选的产物重名，查该候选自己的任务即可。
+        this.prisma.designTask.findMany({
+          where: { candidateId: artifacts.candidateId, result: { not: null } },
+          select: { result: true },
+        }),
+        // 租约过期后同一任务可能已被别的进程重新认领（running 状态一定有
+        // leaseToken）：它可能刚写完同一批内容寻址的 key、事务还没提交，此刻
+        // 查不到任何引用。删掉会让它提交出坏预览，等它自己成功或失败再处理。
+        // leaseToken 为 null 的 running 行属异常状态，也按“可能有别的执行者”处理。
+        this.prisma.designTask.count({
+          where: {
+            candidateId: artifacts.candidateId,
+            taskType: 'render_validate',
+            status: 'running',
+            OR: [{ leaseToken: null }, { leaseToken: { not: artifacts.leaseToken } }],
+          },
+        }),
+      ]);
+      if (otherRunner > 0) return;
+      const referenced = new Set<string>();
+      for (const snapshot of snapshots) {
+        if (snapshot.storagePath) referenced.add(snapshot.storagePath);
       }
+      for (const task of tasks) {
+        for (const key of collectPreviewKeys(task.result)) referenced.add(key);
+      }
+      await Promise.all(
+        keys
+          .filter((key) => !referenced.has(key))
+          .map((key) => this.storage.delete(key).catch(() => undefined)),
+      );
+    } catch (error) {
+      // 回收失败不能覆盖原始错误：最坏也只是这些文件继续占盘。
+      this.logger.warn(
+        `渲染产物回收失败（${artifacts.candidateId}）：${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
     }
-
-    await this.prisma.$transaction(async (tx) => {
-      const deleted = await tx.candidateProposal.deleteMany({
-        where: { id: candidateId, status: { notIn: ['selected', 'published'] } },
-      });
-      if (deleted.count !== 1) throw new ConflictException('候选方案状态已变化，删除已取消');
-      await tx.designDraft.updateMany({
-        where: { id: candidate.draftId, candidateSlotsUsed: { gt: 0 } },
-        data: { candidateSlotsUsed: { decrement: 1 } },
-      });
-    });
-
-    // 产物清理是尽力而为：删不掉不该让删除操作失败（key 已在库里消失）
-    const outcomes = await Promise.all(
-      [...keys].map((key) =>
-        this.storage.delete(key).then(
-          () => true,
-          () => false,
-        ),
-      ),
-    );
-    return { deleted: true, removedArtifacts: outcomes.filter(Boolean).length };
   }
 
   async selectCandidate(candidateId: string) {
@@ -523,13 +444,6 @@ export class DesignService {
     assertDraftCurrent(candidate.draft, candidate.draft.document);
 
     return this.prisma.$transaction(async (tx) => {
-      const membership = await tx.changeSetDraft.findFirst({
-        where: { draftId: candidate.draftId, changeSet: { status: { not: 'published' } } },
-        select: { id: true },
-      });
-      if (membership) {
-        throw new ConflictException('草稿已加入待发布 ChangeSet，候选方案已冻结');
-      }
       await tx.candidateProposal.updateMany({
         where: { draftId: candidate.draftId, status: 'selected' },
         data: { status: 'validated' },
@@ -594,7 +508,11 @@ export class DesignService {
   }
 
   async processNextTask() {
-    await this.recoverExpiredTasks();
+    // 先记时刻再 await：回收失败时也照样节流，避免每秒重试一次把日志和数据库刷满。
+    if (Date.now() >= this.nextLeaseRecoveryAt) {
+      this.nextLeaseRecoveryAt = Date.now() + LEASE_RECOVERY_INTERVAL_MS;
+      await this.recoverExpiredTasks();
+    }
     const pending = await this.prisma.designTask.findFirst({
       where: { status: 'pending' },
       orderBy: { createdAt: 'asc' },
@@ -611,6 +529,7 @@ export class DesignService {
       },
     });
     if (claimed.count !== 1) return null;
+    this.logger.log(`开始处理设计任务 ${pending.id}（${pending.taskType}，pid=${process.pid}）`);
     const heartbeat = setInterval(
       () => {
         // 必须吞掉异常：未处理的 rejection 在 Node 默认策略下会直接终止进程。
@@ -619,13 +538,15 @@ export class DesignService {
       },
       Math.floor(TASK_LEASE_MS / 3),
     );
+    // 渲染产物是**先写存储、后写数据库**。如果写库这步没成功（任务取消、租约
+    // 丢失、事务报错），这些 PNG 就没有任何记录指向它们，会一直占盘。一致性
+    // 检查只报告不清理，所以必须在任务侧主动回收。
+    let renderArtifacts: { candidateId: string; leaseToken: string; keys: string[] } | null = null;
     try {
       // 必须 `await`：`return promise` 不会把 rejection 交给这个 try 的 catch
       // ——try 块本身成功求值并返回了，异常会直接逃到调用方。后果是任务永远停在
       // running，真实原因（"AI 未配置"、模型返回的不是 JSON）只剩一行日志，
       // 运营要等 lease 过期 → 重试 3 轮（约 20 分钟）才看到一句 LEASE_EXPIRED。
-      if (pending.taskType === 'ai_generate')
-        return await this.processAiGenerationTask({ ...pending, leaseToken });
       if (pending.taskType === 'ai_compose')
         return await this.processAiComposeTask({ ...pending, leaseToken });
       if (pending.taskType !== 'render_validate' || !pending.candidateId)
@@ -656,6 +577,11 @@ export class DesignService {
         candidate.id,
       );
       const screenshots = rendered.outputs;
+      renderArtifacts = {
+        candidateId: candidate.id,
+        leaseToken,
+        keys: screenshots.flatMap((output) => [output.snapshotKey, output.diffKey]),
+      };
 
       // 门禁在渲染之后执行，且**不抛异常**：运营必须能看到自己改坏了什么，
       // 所以预览照常落库，失败只体现在候选不被置为 validated。
@@ -689,8 +615,8 @@ export class DesignService {
       });
 
       const completedTask = await this.prisma.$transaction(async (tx) => {
-        // Claim completion before changing candidate state. cancelTask uses the
-        // same status predicate, so either cancellation or completion wins.
+        // Claim completion before changing candidate state: 租约丢失时
+        // 任务行已经不算 running，这里必须让状态机只有一个赢家。
         const completed = await tx.designTask.updateMany({
           where: { id: pending.id, status: 'running', leaseToken },
           data: {
@@ -750,7 +676,11 @@ export class DesignService {
         }
         return tx.designTask.findUnique({ where: { id: pending.id } });
       });
-      if (!completedTask) return null;
+      if (!completedTask) {
+        // 取消或租约丢失：事务一行都没写，刚渲染的 PNG 无人引用。
+        await this.discardUnreferencedArtifacts(renderArtifacts);
+        return null;
+      }
       // 一键发布的任务在渲染与门禁之后还要走完「选择 → 发布」。
       return parseContent(pending.input ?? '{}').autoPublish === true
         ? await this.finishAutoPublish(
@@ -762,14 +692,13 @@ export class DesignService {
           )
         : completedTask;
     } catch (error) {
+      // 放在最前面：取消分支（下面只看任务状态）和失败分支都不会回收产物。
+      await this.discardUnreferencedArtifacts(renderArtifacts);
       const task = await this.prisma.designTask.findUnique({
         where: { id: pending.id },
         select: { status: true },
       });
       if (task?.status === 'canceled') {
-        if (pending.taskType === 'ai_generate') {
-          await this.cleanupCanceledAiCandidates(pending.id, parseContent(pending.input ?? '{}'));
-        }
         return task;
       }
       const failed = await this.prisma.designTask.updateMany({
@@ -788,9 +717,6 @@ export class DesignService {
           leaseExpiresAt: null,
         },
       });
-      if (failed.count === 1 && pending.taskType === 'ai_generate') {
-        await this.releaseUnusedAiTaskSlots(pending.id, parseContent(pending.input ?? '{}'));
-      }
       return failed;
     } finally {
       clearInterval(heartbeat);
@@ -865,8 +791,9 @@ export class DesignService {
    * 之所以能一键：对比度门禁是**纯函数**（`validateAssetAgainstTokens`），不需要
    * 浏览器；Playwright 只产出预览图。所以门禁在请求线程里同步跑完，不通过就
    * **一个字都不写库**——"发布门禁必须全部通过"因此是结构性保证，而不是靠事后
-   * 回滚。渲染仍留在 Worker（方案 §15.3：渲染与校验不占请求线程，且 AI 与渲染
-   * 分属两个任务，渲染失败不会重复扣 AI 费用）。
+   * 回滚。渲染仍留在任务队列（方案 §15.3：渲染与校验不占请求线程，且 AI 与渲染
+   * 分属两个任务，渲染失败不会重复扣 AI 费用）。认领方是 `DesignTaskProcessor`，
+   * 它跟随 `EXECUTION_ENABLED`：API 关掉执行后只入队，Playwright 只在仍开启执行的进程里跑。
    *
    * 门禁结果返回结构化对象而不是抛 4xx：对向导来说"门禁没过"是正常分支，
    * 需要把实测比值交给"帮我修好"，不是异常。
@@ -1029,11 +956,18 @@ export class DesignService {
       } catch (error) {
         // 发布本身失败（例如基准版本被并发改动）必须与门禁失败区分开：否则
         // 运营会跑去改颜色，而真正的问题在别处。
+        // 内容/状态类失败（HttpException）重试不会改变结果；数据库锁、进程抖动
+        // 这类非 HttpException 失败是可恢复的，保留重试入口。
+        const retryable = !(
+          error instanceof BadRequestException ||
+          error instanceof ConflictException ||
+          error instanceof NotFoundException
+        );
         await this.prisma.designTask.update({
           where: { id: taskId },
           data: {
             status: 'failed',
-            errorCode: 'DESIGN_PUBLISH_FAILED',
+            errorCode: retryable ? 'DESIGN_PUBLISH_TRANSIENT' : 'DESIGN_PUBLISH_FAILED',
             errorMessage: error instanceof Error ? error.message : String(error),
           },
         });
@@ -1067,7 +1001,7 @@ export class DesignService {
 
   /**
    * 渲染图挂在候选上。资产库封面读的是正式版本的桌面快照，
-   * 所以发布后把同一批图再记到该版本，候选上的原件留着给审核台。
+   * 所以发布后把同一批图再记到该版本，候选上的原件保留以便追溯。
    */
   private async copyCandidateSnapshotsToVersion(candidateId: string, versionId: string) {
     const snapshots = await this.prisma.previewSnapshot.findMany({ where: { candidateId } });
@@ -1322,6 +1256,55 @@ export class DesignService {
     return task;
   }
 
+  /**
+   * 重试一次失败的渲染任务。
+   *
+   * 只服务可恢复失败：渲染阶段的临时失败，以及被标记为
+   * `DESIGN_PUBLISH_TRANSIENT` 的数据库/进程抖动。门禁失败和内容/版本状态
+   * 变化重试不会改变结果；AI 生成任务则走重新生成，不在这里重试。
+   */
+  async retryTask(taskId: string) {
+    const task = await this.prisma.designTask.findUnique({ where: { id: taskId } });
+    if (!task) throw new NotFoundException(`设计任务 ${taskId} 不存在`);
+    if (task.taskType !== 'render_validate' || !task.candidateId) {
+      throw new BadRequestException('只有渲染任务可以重试');
+    }
+    if (task.status !== 'failed') throw new BadRequestException('只有失败任务可以重试');
+    if (task.errorCode === 'DESIGN_PUBLISH_GATE_FAILED') {
+      throw new BadRequestException('门禁未通过，重试不会改变结果');
+    }
+    if (task.errorCode === 'DESIGN_PUBLISH_FAILED') {
+      throw new BadRequestException('内容或版本状态已变化，请重新发布');
+    }
+    // retryCount 与租约回收共用同一份预算：3 次是任务级上限，不是两套独立预算
+    if (task.retryCount >= 3) throw new BadRequestException('单个设计任务最多重试 3 次');
+
+    // 归档是用户的明确意图：重试一次失败的发布不能把它悄悄改回 published
+    const candidate = await this.prisma.candidateProposal.findUnique({
+      where: { id: task.candidateId },
+      select: { draft: { select: { document: { select: { status: true } } } } },
+    });
+    if (candidate?.draft.document.status === 'archived') {
+      throw new BadRequestException('资产已归档，不能重试发布');
+    }
+
+    const retried = await this.prisma.designTask.updateMany({
+      where: { id: taskId, status: 'failed' },
+      data: {
+        status: 'pending',
+        retryCount: { increment: 1 },
+        errorCode: null,
+        errorMessage: null,
+        startedAt: null,
+        finishedAt: null,
+        leaseToken: null,
+        leaseExpiresAt: null,
+      },
+    });
+    if (retried.count !== 1) throw new ConflictException('任务状态已变化，无法重试');
+    return this.prisma.designTask.findUniqueOrThrow({ where: { id: taskId } });
+  }
+
   private async processAiComposeTask(task: {
     id: string;
     input: string | null;
@@ -1485,291 +1468,6 @@ export class DesignService {
     return this.prisma.designTask.findUnique({ where: { id: task.id } });
   }
 
-  async cancelTask(taskId: string) {
-    const task = await this.prisma.designTask.findUnique({ where: { id: taskId } });
-    if (!task) throw new NotFoundException(`设计任务 ${taskId} 不存在`);
-    if (!['pending', 'running'].includes(task.status))
-      throw new BadRequestException('只有 pending 或 running 任务可以取消');
-    const canceledPending = await this.prisma.designTask.updateMany({
-      where: { id: taskId, status: 'pending' },
-      data: {
-        status: 'canceled',
-        finishedAt: new Date(),
-        errorCode: 'CANCELED_BY_OPERATOR',
-        leaseToken: null,
-        leaseExpiresAt: null,
-      },
-    });
-    if (canceledPending.count === 1) {
-      if (task.taskType === 'ai_generate') {
-        await this.cleanupCanceledAiCandidates(task.id, parseContent(task.input ?? '{}'));
-      }
-      return this.prisma.designTask.findUniqueOrThrow({ where: { id: taskId } });
-    }
-    const canceledRunning = await this.prisma.designTask.updateMany({
-      where: { id: taskId, status: 'running' },
-      data: {
-        status: 'canceled',
-        finishedAt: new Date(),
-        errorCode: 'CANCELED_BY_OPERATOR',
-        leaseToken: null,
-        leaseExpiresAt: null,
-      },
-    });
-    if (canceledRunning.count !== 1) throw new ConflictException('任务状态已变化，无法取消');
-    if (task.taskType === 'ai_generate') {
-      await this.cleanupCanceledAiCandidates(task.id, parseContent(task.input ?? '{}'));
-    }
-    return this.prisma.designTask.findUniqueOrThrow({ where: { id: taskId } });
-  }
-
-  async retryTask(taskId: string) {
-    const task = await this.prisma.designTask.findUnique({ where: { id: taskId } });
-    if (!task) throw new NotFoundException(`设计任务 ${taskId} 不存在`);
-    if (task.status !== 'failed') throw new BadRequestException('只有 failed 任务可以重试');
-    if (task.retryCount >= 3) throw new BadRequestException('单个设计任务最多重试 3 次');
-    return this.prisma.$transaction(async (tx) => {
-      if (task.taskType === 'ai_generate') {
-        const input = parseContent(task.input ?? '{}');
-        if (!isAiTaskInput(input)) {
-          throw new BadRequestException('AI 任务输入损坏');
-        }
-        await this.releaseUnusedAiTaskSlotsInTransaction(tx, task.id, input);
-        const createdCount = await tx.candidateProposal.count({
-          where: { generationKey: { startsWith: `${task.id}:` } },
-        });
-        await this.reserveCandidateSlots(
-          tx,
-          input.draftId,
-          Math.max(0, input.count - createdCount),
-        );
-      }
-      const retried = await tx.designTask.updateMany({
-        where: { id: taskId, status: 'failed' },
-        data: {
-          status: 'pending',
-          retryCount: { increment: 1 },
-          errorCode: null,
-          errorMessage: null,
-          finishedAt: null,
-          leaseToken: null,
-          leaseExpiresAt: null,
-          candidateSlotsReleasedAt: null,
-        },
-      });
-      if (retried.count !== 1) throw new ConflictException('任务状态已变化，无法重试');
-      return tx.designTask.findUniqueOrThrow({ where: { id: taskId } });
-    });
-  }
-
-  /**
-   * 任务列表。审核台每 3 秒轮询一次，所以这里刻意只返回界面需要的字段：
-   * `input` / `result` 是整行里最大的两列（AI 任务产物、预览键、门禁结论），
-   * 跟着每次轮询整批返回纯属浪费。
-   *
-   * `draftId` 过滤：候选任务走关系；AI 生成任务的 candidateId 为空，
-   * draftId 写在 input JSON 里（queueAiCandidates 的 canonicalJson），
-   * 因此按 `"draftId":"<uuid>"` 精确匹配。UUID 足够独特，不会误伤其他草稿。
-   */
-  async listTasks(options: { status?: string; draftId?: string } = {}) {
-    const where: Prisma.DesignTaskWhereInput = {};
-    if (options.status) where.status = options.status;
-    if (options.draftId) {
-      where.OR = [
-        { candidate: { draftId: options.draftId } },
-        {
-          candidateId: null,
-          input: { contains: `"draftId":${JSON.stringify(options.draftId)}` },
-        },
-      ];
-    }
-    return this.prisma.designTask.findMany({
-      where,
-      orderBy: { createdAt: 'desc' },
-      take: 100,
-      select: {
-        id: true,
-        taskType: true,
-        status: true,
-        candidateId: true,
-        errorMessage: true,
-        retryCount: true,
-        createdAt: true,
-      },
-    });
-  }
-
-  async listCandidatePreviews(candidateId: string) {
-    const candidate = await this.prisma.candidateProposal.findUnique({
-      where: { id: candidateId },
-      select: { id: true, previewSnapshots: { select: { viewport: true, createdAt: true } } },
-    });
-    if (!candidate) throw new NotFoundException(`Candidate ${candidateId} does not exist`);
-    const task = await this.prisma.designTask.findFirst({
-      where: { candidateId, taskType: 'render_validate', status: 'succeeded' },
-      orderBy: { finishedAt: 'desc' },
-      select: { result: true },
-    });
-    const result = parseContent(task?.result ?? '{}');
-    const diffs = Array.isArray(result.previews) ? result.previews : [];
-    // 按视口的规范顺序返回：关系行的默认顺序由 DB 决定，界面上会显得随机
-    const ordered = [...candidate.previewSnapshots].sort(
-      (left, right) =>
-        VIEWPORT_ORDER.indexOf(left.viewport) - VIEWPORT_ORDER.indexOf(right.viewport),
-    );
-    return ordered.map((snapshot) => {
-      const diff = diffs.find(
-        (item): item is JsonRecord =>
-          typeof item === 'object' &&
-          item !== null &&
-          !Array.isArray(item) &&
-          item.viewport === snapshot.viewport,
-      );
-      return {
-        viewport: snapshot.viewport,
-        createdAt: snapshot.createdAt,
-        changedPixels: typeof diff?.changedPixels === 'number' ? diff.changedPixels : null,
-        snapshotUrl: `/api/design/candidates/${candidateId}/previews/${snapshot.viewport}?kind=snapshot`,
-        diffUrl: diff
-          ? `/api/design/candidates/${candidateId}/previews/${snapshot.viewport}?kind=diff`
-          : null,
-      };
-    });
-  }
-
-  async getCandidatePreviewStoragePath(
-    candidateId: string,
-    viewport: string,
-    kind: 'snapshot' | 'diff',
-  ) {
-    if (!['desktop', 'tablet', 'mobile'].includes(viewport))
-      throw new BadRequestException('Unsupported preview viewport');
-    const preview = await this.prisma.previewSnapshot.findFirst({
-      where: { candidateId, viewport },
-      select: { storagePath: true },
-      orderBy: { createdAt: 'desc' },
-    });
-    if (!preview?.storagePath) throw new NotFoundException('Preview image does not exist');
-    if (kind === 'snapshot') return preview.storagePath;
-    const task = await this.prisma.designTask.findFirst({
-      where: { candidateId, taskType: 'render_validate', status: 'succeeded' },
-      orderBy: { finishedAt: 'desc' },
-      select: { result: true },
-    });
-    const result = parseContent(task?.result ?? '{}');
-    const previews = Array.isArray(result.previews) ? result.previews : [];
-    const diff = previews.find(
-      (item): item is JsonRecord =>
-        typeof item === 'object' &&
-        item !== null &&
-        !Array.isArray(item) &&
-        item.viewport === viewport,
-    );
-    if (typeof diff?.diffKey !== 'string')
-      throw new NotFoundException('Preview diff does not exist');
-    return diff.diffKey;
-  }
-
-  async listReadyDrafts() {
-    return this.prisma.designDraft.findMany({
-      where: { status: 'ready' },
-      include: {
-        document: { select: { id: true, name: true, kind: true, currentPublishedVersionId: true } },
-        candidates: {
-          where: { status: 'selected' },
-          select: { id: true, label: true, status: true },
-        },
-      },
-      orderBy: { updatedAt: 'desc' },
-      take: 100,
-    });
-  }
-
-  private async processAiGenerationTask(task: {
-    id: string;
-    input: string | null;
-    leaseToken: string;
-  }) {
-    const input = parseContent(task.input ?? '{}');
-    if (!isAiTaskInput(input)) {
-      throw new BadRequestException('AI 任务输入损坏');
-    }
-    const aiInput = input;
-    const draft = await this.getEditableDraft(aiInput.draftId);
-    const kind = draft.document.kind as DesignKind;
-    const baseContent = parseContent(draft.baseVersion.content);
-    const candidates = await this.designAgent.generateCandidates({
-      kind,
-      baseContent,
-      intent: aiInput.intent,
-      count: aiInput.count,
-      // 参考档案此前从未进入模型，所以"粘贴图片生成"对结果零影响。
-      reference: await this.loadReferenceProfile(draft.sessionId),
-    });
-    await this.assertTaskLease(task.id, task.leaseToken);
-    const createdIds: string[] = [];
-    const failures: Array<{ label: string; error: string }> = [];
-    for (const [index, candidate] of candidates.entries()) {
-      await this.assertTaskLease(task.id, task.leaseToken);
-      const label = candidate.label || `AI 方案 ${index + 1}`;
-      const outcome = await this.createCandidateWithRepair({
-        draftId: draft.id,
-        taskId: task.id,
-        leaseToken: task.leaseToken,
-        kind,
-        baseContent,
-        label,
-        rationale: candidate.rationale,
-        content: candidate.content,
-        generationKey: `${task.id}:${index}`,
-      });
-      if ('error' in outcome) {
-        failures.push({ label, error: outcome.error });
-        continue;
-      }
-      createdIds.push(outcome.id);
-      await this.assertTaskLease(task.id, task.leaseToken);
-      await this.renderAndValidateCandidate(outcome.id);
-    }
-    // 一个候选都没建起来才算任务失败。部分成功时运营仍能看到可用的方案，
-    // 失败的标签与原因摆在任务结果里——把整批判死会让一次格式错误吃掉全部结果。
-    if (createdIds.length === 0) {
-      throw new BadRequestException(
-        `设计 AI 未能生成任何合规候选：${failures
-          .map((item) => `${item.label}（${item.error}）`)
-          .join('；')}`,
-      );
-    }
-    const completed = await this.prisma.$transaction(async (tx) => {
-      const update = await tx.designTask.updateMany({
-        where: { id: task.id, status: 'running', leaseToken: task.leaseToken },
-        data: {
-          status: 'succeeded',
-          result: canonicalJson({ candidateIds: createdIds, failures }),
-          finishedAt: new Date(),
-          leaseToken: null,
-          leaseExpiresAt: null,
-          candidateSlotsReleasedAt: new Date(),
-        },
-      });
-      if (update.count !== 1) return false;
-      const createdCount = await tx.candidateProposal.count({
-        where: { generationKey: { startsWith: `${task.id}:` } },
-      });
-      await this.releaseCandidateSlots(tx, draft.id, Math.max(0, aiInput.count - createdCount));
-      return true;
-    });
-    if (!completed) {
-      const current = await this.prisma.designTask.findUnique({
-        where: { id: task.id },
-        select: { status: true },
-      });
-      if (current?.status === 'canceled') await this.cleanupCanceledAiCandidates(task.id, aiInput);
-      return null;
-    }
-    return this.prisma.designTask.findUnique({ where: { id: task.id } });
-  }
-
   async createReferenceDraft(
     documentId: string,
     profile: JsonRecord,
@@ -1894,7 +1592,7 @@ export class DesignService {
           description: '读取一个已发布版本及其固定依赖',
         },
       ],
-      excluded: ['drafts', 'candidates', 'change_sets', 'reference_snapshots', 'write_operations'],
+      excluded: ['drafts', 'candidates', 'reference_snapshots', 'write_operations'],
     };
   }
 
@@ -2023,52 +1721,6 @@ export class DesignService {
   }
 
   /**
-   * 建候选，内容被校验拒绝时交给模型修。
-   *
-   * 只有"内容不合规"值得重试：`validateDesignContent` 与依赖校验抛的都是
-   * `BadRequestException`，那是模型能自己修的；租约、数据库、并发冲突重试也是
-   * 白花一次 AI 调用，直接冒泡。
-   */
-  private async createCandidateWithRepair(args: {
-    draftId: string;
-    taskId: string;
-    leaseToken: string;
-    kind: DesignKind;
-    baseContent: JsonRecord;
-    label: string;
-    rationale: string;
-    content: JsonRecord;
-    generationKey: string;
-  }): Promise<{ id: string } | { error: string }> {
-    const outcome = await this.repairUntilValid<string>({
-      kind: args.kind,
-      baseContent: args.baseContent,
-      content: args.content,
-      taskId: args.taskId,
-      leaseToken: args.leaseToken,
-      attempt: async (content) => {
-        try {
-          const created = await this.createCandidate(
-            args.draftId,
-            {
-              label: args.label,
-              rationale: args.rationale,
-              content,
-              generationKey: args.generationKey,
-            },
-            { slotAlreadyReserved: true, taskId: args.taskId, leaseToken: args.leaseToken },
-          );
-          return { value: created.id };
-        } catch (error) {
-          if (!(error instanceof BadRequestException)) throw error;
-          return { error: error.message };
-        }
-      },
-    });
-    return 'value' in outcome ? { id: outcome.value } : { error: outcome.error };
-  }
-
-  /**
    * 对话生成的提案：结构校验 + 发布门禁都过才算可用。
    *
    * 门禁也纳入重试：给出一组对比度不足的配色是模型的常见失误，而它完全能自己修好。
@@ -2131,29 +1783,6 @@ export class DesignService {
     return collectTokenTable([parseContent(theme.currentPublishedVersion.content)]);
   }
 
-  /**
-   * 取出草稿关联的参考档案，供提示词使用。
-   *
-   * `createReferenceDraft` 只写 ChangeSession + ReferenceSnapshot + 空草稿，
-   * 参考内容此前**从未**进入模型——所以"粘贴图片生成"对结果零影响。档案是
-   * 不可信数据，进提示词前只作视觉意图（方案 §15.8）。
-   */
-  private async loadReferenceProfile(sessionId: string | null): Promise<JsonRecord | undefined> {
-    if (!sessionId) return undefined;
-    const snapshot = await this.prisma.referenceSnapshot.findFirst({
-      where: { sessionId },
-      orderBy: { capturedAt: 'desc' },
-      select: { metadata: true },
-    });
-    if (!snapshot?.metadata) return undefined;
-    try {
-      const parsed: unknown = JSON.parse(snapshot.metadata);
-      return isRecord(parsed) ? parsed : undefined;
-    } catch {
-      return undefined;
-    }
-  }
-
   private async getEditableDraft(draftId: string) {
     const draft = await this.prisma.designDraft.findUnique({
       where: { id: draftId },
@@ -2185,10 +1814,9 @@ export class DesignService {
 
   private async recoverExpiredTasks() {
     const expired = { status: 'running', leaseExpiresAt: { not: null, lte: new Date() } } as const;
-    const terminalAiTasks = await this.prisma.designTask.findMany({
-      where: { ...expired, taskType: 'ai_generate', retryCount: { gte: 3 } },
-      select: { id: true, input: true },
-    });
+    const expiredCount = await this.prisma.designTask.count({ where: expired });
+    // 命中 0 行的 updateMany 照样会下发 UPDATE 并拿写锁，没有过期任务时直接返回。
+    if (expiredCount === 0) return;
     await this.prisma.designTask.updateMany({
       where: { ...expired, retryCount: { lt: 3 } },
       data: {
@@ -2212,92 +1840,6 @@ export class DesignService {
         leaseToken: null,
         leaseExpiresAt: null,
       },
-    });
-    for (const task of terminalAiTasks) {
-      await this.releaseUnusedAiTaskSlots(task.id, parseContent(task.input ?? '{}'));
-    }
-  }
-
-  private async reserveCandidateSlots(
-    tx: Prisma.TransactionClient,
-    draftId: string,
-    count: number,
-  ) {
-    if (count === 0) return;
-    const reserved = await tx.designDraft.updateMany({
-      where: {
-        id: draftId,
-        status: 'editing',
-        candidateSlotsUsed: { lte: ACTIVE_CANDIDATE_LIMIT - count },
-      },
-      data: { candidateSlotsUsed: { increment: count } },
-    });
-    if (reserved.count !== 1) {
-      throw new BadRequestException(`草稿最多保留 ${ACTIVE_CANDIDATE_LIMIT} 个候选方案`);
-    }
-  }
-
-  private async releaseCandidateSlots(
-    tx: Prisma.TransactionClient,
-    draftId: string,
-    count: number,
-  ) {
-    if (count === 0) return;
-    const released = await tx.designDraft.updateMany({
-      where: { id: draftId, candidateSlotsUsed: { gte: count } },
-      data: { candidateSlotsUsed: { decrement: count } },
-    });
-    if (released.count !== 1) throw new ConflictException('候选名额状态不一致');
-  }
-
-  private async releaseUnusedAiTaskSlots(taskId: string, input: JsonRecord) {
-    if (!isAiTaskInput(input)) return;
-    await this.prisma.$transaction(async (tx) => {
-      await this.releaseUnusedAiTaskSlotsInTransaction(tx, taskId, input);
-    });
-  }
-
-  private async releaseUnusedAiTaskSlotsInTransaction(
-    tx: Prisma.TransactionClient,
-    taskId: string,
-    input: AiTaskInput,
-  ) {
-    const claimed = await tx.designTask.updateMany({
-      where: {
-        id: taskId,
-        candidateSlotsReleasedAt: null,
-        status: { in: ['failed', 'succeeded'] },
-      },
-      data: { candidateSlotsReleasedAt: new Date() },
-    });
-    if (claimed.count !== 1) return;
-    const createdCount = await tx.candidateProposal.count({
-      where: { generationKey: { startsWith: `${taskId}:` } },
-    });
-    await this.releaseCandidateSlots(tx, input.draftId, Math.max(0, input.count - createdCount));
-  }
-
-  private async cleanupCanceledAiCandidates(taskId: string, input: JsonRecord) {
-    if (!isAiTaskInput(input)) return;
-    await this.prisma.$transaction(async (tx) => {
-      const claimed = await tx.designTask.updateMany({
-        where: { id: taskId, status: 'canceled', candidateSlotsReleasedAt: null },
-        data: { candidateSlotsReleasedAt: new Date() },
-      });
-      if (claimed.count !== 1) return;
-      const retained = await tx.candidateProposal.count({
-        where: {
-          generationKey: { startsWith: `${taskId}:` },
-          status: { in: ['selected', 'published'] },
-        },
-      });
-      await tx.candidateProposal.deleteMany({
-        where: {
-          generationKey: { startsWith: `${taskId}:` },
-          status: { in: ['generated', 'rendered', 'validated'] },
-        },
-      });
-      await this.releaseCandidateSlots(tx, input.draftId, Math.max(0, input.count - retained));
     });
   }
 }
@@ -2343,14 +1885,31 @@ function isJsonRecord(value: unknown): value is JsonRecord {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isAiTaskInput(value: JsonRecord): value is AiTaskInput {
-  return (
-    typeof value.draftId === 'string' &&
-    typeof value.intent === 'string' &&
-    typeof value.count === 'number' &&
-    Number.isInteger(value.count) &&
-    value.count > 0
-  );
+/**
+ * 从渲染任务 result 里提取产物 key。
+ *
+ * 候选删除与失败回收共用：两处都必须在删文件前把「数据库仍可能引用」的 key
+ * 找全，漏一个就会删掉还在展示的预览。
+ *
+ * result 损坏时按「没有引用」处理，而不是抛错：一个坏行不该让整批失败回收或
+ * 候选删除被放弃。损坏的 result 本身也渲染不出任何预览。
+ */
+function collectPreviewKeys(result: string | null): string[] {
+  if (!result) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(result);
+  } catch {
+    return [];
+  }
+  if (!isJsonRecord(parsed) || !Array.isArray(parsed.previews)) return [];
+  const keys: string[] = [];
+  for (const preview of parsed.previews) {
+    if (!isJsonRecord(preview)) continue;
+    if (typeof preview.snapshotKey === 'string') keys.push(preview.snapshotKey);
+    if (typeof preview.diffKey === 'string') keys.push(preview.diffKey);
+  }
+  return keys;
 }
 
 function isAiComposeInput(value: JsonRecord): value is AiComposeInput {

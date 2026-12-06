@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { PSEUDO_STATES } from './design-css';
@@ -203,11 +203,6 @@ export function assertDraftCurrent(
   if (document.currentPublishedVersionId !== draft.baseVersionId) {
     throw new ConflictException('草稿基准版本已过期，请基于当前正式版本创建新草稿');
   }
-}
-
-export async function ensureDraftExists(prisma: PrismaService, id: string): Promise<void> {
-  const count = await prisma.designDraft.count({ where: { id } });
-  if (count === 0) throw new NotFoundException(`草稿 ${id} 不存在`);
 }
 
 // ==================== 依赖规则 ====================

@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-menu-morph",
+  "name": "微交互 · 汉堡变形",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Menu Morph（汉堡变形）：三条线变叉：上下两条先向中线收拢再各转 45°，中间那条在收拢到一半时缩到 0。顺序错了会看到线条互相穿过。",
+  "whenToUse": "需要「三条线变叉：上下两条先向中线收拢再各转 45°，中间那条在收拢到一半时缩到 0」这类反馈时；触发方式为 continuous，时长 600ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Menu Morph",
+    "菜单",
+    "变形",
+    "线条"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/menu-morph.tsx",
+      "target": "components/moments/menu-morph.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/menu-morph.css",
+      "target": "components/moments/menu-morph.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "汉堡变形",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "600ms",
+    "easing": "cubic-bezier(0.65,0,0.35,1)",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "三条线变叉：上下两条先向中线收拢再各转 45°，中间那条在收拢到一半时缩到 0。顺序错了会看到线条互相穿过。",
+    "usage": "用于汉堡变形这类微反馈；600ms / cubic-bezier(0.65,0,0.35,1)",
+    "examples": [
+      "<MenuMorph />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-worm-dots",
+  "name": "微交互 · 蠕虫点点",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Worm Dots（蠕虫点点）：三颗点并成一条「虫」沿轨道爬行，转向时中间那颗稍微鼓出来。用滤镜把相邻点粘住，才是蠕动而不是三个点在平移。",
+  "whenToUse": "需要「三颗点并成一条「虫」沿轨道爬行，转向时中间那颗稍微鼓出来」这类反馈时；触发方式为 continuous，时长 1600ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Worm Dots",
+    "蠕动",
+    "轨道",
+    "粘连"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/worm-dots.tsx",
+      "target": "components/moments/worm-dots.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/worm-dots.css",
+      "target": "components/moments/worm-dots.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "蠕虫点点",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "1600ms",
+    "easing": "cubic-bezier(0.45,0,0.55,1)",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "三颗点并成一条「虫」沿轨道爬行，转向时中间那颗稍微鼓出来。用滤镜把相邻点粘住，才是蠕动而不是三个点在平移。",
+    "usage": "用于蠕虫点点这类微反馈；1600ms / cubic-bezier(0.45,0,0.55,1)",
+    "examples": [
+      "<WormDots />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

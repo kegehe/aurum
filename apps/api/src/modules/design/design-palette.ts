@@ -69,15 +69,13 @@ export function extractDesignPalette(
   const visit = (value: unknown): void => {
     if (colors.length >= limit) return;
     if (typeof value === 'string') {
-      for (const literal of value.match(new RegExp(COLOR_LITERAL_SOURCE, 'gi')) ?? []) push(literal);
+      for (const literal of value.match(new RegExp(COLOR_LITERAL_SOURCE, 'gi')) ?? [])
+        push(literal);
       for (const path of extractTokenAliases(value)) {
         const token = table.get(path);
         if (!token) continue;
         if (token.type === 'color') pushResolved(token.value, path);
-        else if (
-          (token.type === 'shadow' || token.type === 'border') &&
-          isRecord(token.value)
-        ) {
+        else if ((token.type === 'shadow' || token.type === 'border') && isRecord(token.value)) {
           pushResolved(token.value.color, path);
         }
       }

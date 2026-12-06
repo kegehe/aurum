@@ -24,6 +24,8 @@ import {
 import { toast } from 'sonner';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { PageHeader } from '@/components/shared/page-header';
+import { AssetLivePreview, readCachedAssetPreview } from '@/components/design/asset-live-preview';
+import { PublishTaskNotice } from '@/components/design/publish-task-notice';
 import { SearchInput } from '@/components/shared/search-input';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -34,11 +36,13 @@ import { cn } from '@/lib/utils';
 import {
   archiveAsset,
   assetCoverUrl,
+  assetPreviewSignal,
   captureAssetSnapshot,
   getAsset,
   getAssetExport,
   getAssetPreview,
   listAssets,
+  listAssetCovers,
   listAssetVersions,
   diffAssetVersions,
   seedSampleAsset,
@@ -65,10 +69,7 @@ const KIND_TABS: Array<{ value: KindTab; label: string }> = [
   { value: 'layout', label: '布局' },
 ];
 
-const KIND_META: Record<
-  string,
-  { label: string; icon: typeof Box; background: string }
-> = {
+const KIND_META: Record<string, { label: string; icon: typeof Box; background: string }> = {
   component: {
     label: '组件',
     icon: Box,
@@ -117,6 +118,30 @@ const CODE_TABS: Array<{ value: CodeFormat; label: string }> = [
 
 function metaOf(kind: string) {
   return KIND_META[kind] ?? KIND_META.component;
+}
+
+/**
+ * 系统开启「减少动态效果」时不挂实时预览，只显示静态封面。
+ * 首帧固定 false，避免 SSR/水合时按客户端媒体查询分叉。
+ */
+function usePrefersReducedMotion() {
+  const [reduced, setReduced] = useState(false);
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return;
+    const query = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const update = () => setReduced(query.matches);
+    update();
+    // Safari 13 及更早只有 addListener：缺了事件 API 时不要把一个被动 effect 抛崩
+    if (typeof query.addEventListener === 'function') {
+      query.addEventListener('change', update);
+      return () => query.removeEventListener('change', update);
+    }
+    if (typeof query.addListener === 'function') {
+      query.addListener(update);
+      return () => query.removeListener(update);
+    }
+  }, []);
+  return reduced;
 }
 
 function showsLivePreview(asset: { format: string; kind: string }) {
@@ -189,71 +214,59 @@ export default function LibraryPage() {
   const [format, setFormat] = useState<CodeFormat>('react');
   const [exportData, setExportData] = useState<AssetExport | null>(null);
   const [busy, setBusy] = useState(false);
-  const [coverNonce, setCoverNonce] = useState(0);
+  const [coverNonces, setCoverNonces] = useState<Record<string, number>>({});
   const [versions, setVersions] = useState<AssetVersionSummary[]>([]);
   const [diff, setDiff] = useState<AssetVersionDiff | null>(null);
   const [versionsBusy, setVersionsBusy] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
+  const reducedMotion = usePrefersReducedMotion();
   const selectSeq = useRef(0);
   const listSeq = useRef(0);
-  const loadedRef = useRef(0);
+  /** captureCover 递增；轮询结果跨过一次重新生成就作废，避免旧响应盖回 pending */
+  const coverEpoch = useRef(0);
+  const assetsRef = useRef(assets);
+  useEffect(() => {
+    // 不在 render 期间改 ref：并发渲染被丢弃时，轮询会读到未提交的列表
+    assetsRef.current = assets;
+  }, [assets]);
+  const bumpCoverNonce = useCallback((id: string) => {
+    // 只刷新封面真正变化的那张卡，避免一个封面完成让整页 24 张图重新请求
+    setCoverNonces((current) => ({ ...current, [id]: (current[id] ?? 0) + 1 }));
+  }, []);
   const canSeed = kind === 'all' || kind === 'component';
   const hasFilter = Boolean(query.trim() || tag || kind !== 'all' || favoriteOnly);
 
-  const load = useCallback(
-    async (silent = false) => {
-      const seq = silent ? listSeq.current : listSeq.current + 1;
-      if (!silent) {
-        listSeq.current = seq;
-        setLoading(true);
-        setError(null);
-        setNextCursor(null);
-      }
-      try {
-        // 静默刷新（封面轮询）要保留用户已经翻出来的分页粒度，不能截回第一页。
-        const target = silent ? Math.max(loadedRef.current, PAGE_SIZE) : PAGE_SIZE;
-        const collected: AssetSummary[] = [];
-        let cursor: string | undefined;
-        let next: string | null = null;
-        for (;;) {
-          const page = await listAssets({
-            q: query.trim() || undefined,
-            kind: kind === 'all' ? undefined : kind,
-            tag: tag ?? undefined,
-            favorite: favoriteOnly ? 'true' : undefined,
-            limit: PAGE_SIZE,
-            cursor,
-          });
-          if (listSeq.current !== seq) return;
-          collected.push(...page.items);
-          next = page.nextCursor;
-          cursor = next ?? undefined;
-          if (!next || collected.length >= target) break;
-        }
-        setKnownTags((current) =>
-          [...new Set([...current, ...collected.flatMap((item) => item.tags)])].slice(0, 24),
-        );
-        if (silent) {
-          // 封面轮询只按 id 刷新已加载条目的状态：不重排、不推进游标。
-          setAssets((current) => {
-            const updates = new Map(collected.map((item) => [item.id, item]));
-            return current.map((item) => updates.get(item.id) ?? item);
-          });
-        } else {
-          setAssets(collected);
-          setNextCursor(next);
-        }
-      } catch (cause) {
-        if (listSeq.current !== seq) return;
-        setError(cause instanceof Error ? cause.message : '资产库加载失败');
-      } finally {
-        if (!silent && listSeq.current === seq) setLoading(false);
-      }
-    },
-    [favoriteOnly, kind, query, tag],
-  );
+  const load = useCallback(async () => {
+    const seq = listSeq.current + 1;
+    listSeq.current = seq;
+    setLoading(true);
+    setError(null);
+    setNextCursor(null);
+    try {
+      const page = await listAssets({
+        q: query.trim() || undefined,
+        // 动效 tab 同时包含动画资产和微交互组件，不能只传 kind=animation
+        kind: kind === 'all' || kind === 'animation' ? undefined : kind,
+        animated: kind === 'animation' ? 'true' : undefined,
+        tag: tag ?? undefined,
+        favorite: favoriteOnly ? 'true' : undefined,
+        limit: PAGE_SIZE,
+      });
+      if (listSeq.current !== seq) return;
+      setKnownTags((current) =>
+        [...new Set([...current, ...page.items.flatMap((item) => item.tags)])].slice(0, 24),
+      );
+      setAssets(page.items);
+      setNextCursor(page.nextCursor);
+    } catch (cause) {
+      if (listSeq.current !== seq) return;
+      setError(cause instanceof Error ? cause.message : '资产库加载失败');
+    } finally {
+      if (listSeq.current === seq) setLoading(false);
+    }
+  }, [favoriteOnly, kind, query, tag]);
 
   const loadMore = useCallback(async () => {
     if (!nextCursor || loadingMore) return;
@@ -262,7 +275,8 @@ export default function LibraryPage() {
     try {
       const result = await listAssets({
         q: query.trim() || undefined,
-        kind: kind === 'all' ? undefined : kind,
+        kind: kind === 'all' || kind === 'animation' ? undefined : kind,
+        animated: kind === 'animation' ? 'true' : undefined,
         tag: tag ?? undefined,
         favorite: favoriteOnly ? 'true' : undefined,
         limit: PAGE_SIZE,
@@ -286,41 +300,159 @@ export default function LibraryPage() {
   }, [favoriteOnly, kind, loadingMore, nextCursor, query, tag]);
 
   useEffect(() => {
-    loadedRef.current = assets.length;
-  }, [assets.length]);
-
-  useEffect(() => {
     const timer = window.setTimeout(() => {
       void load();
     }, 250);
     return () => window.clearTimeout(timer);
   }, [load]);
 
-  useEffect(() => {
-    if (!assets.some((item) => item.coverStatus === 'pending' || item.coverStatus === 'running')) {
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      void load(true);
-    }, 2_000);
-    return () => window.clearTimeout(timer);
-  }, [assets, load]);
+  const hasPendingCover = assets.some(
+    (item) => item.coverStatus === 'pending' || item.coverStatus === 'running',
+  );
+  const selectedCoverPending =
+    selected?.coverStatus === 'pending' || selected?.coverStatus === 'running';
 
   useEffect(() => {
-    if (!selected || (selected.coverStatus !== 'pending' && selected.coverStatus !== 'running')) {
-      return;
-    }
-    const id = selected.id;
-    const timer = window.setTimeout(() => {
-      void getAsset(id)
-        .then((updated) => {
-          setSelected((current) => (current?.id === id ? updated : current));
-          setCoverNonce((value) => value + 1);
+    if (!hasPendingCover) return;
+    let stopped = false;
+    let timer = 0;
+    let failureNotified = false;
+    const tick = () => {
+      const seq = listSeq.current;
+      const epoch = coverEpoch.current;
+      const pendingIds = assetsRef.current
+        .filter((item) => item.coverStatus === 'pending' || item.coverStatus === 'running')
+        .map((item) => item.id);
+      if (pendingIds.length === 0) return;
+      const pendingSet = new Set(pendingIds);
+      void listAssetCovers(pendingIds)
+        .then((result) => {
+          // 筛选、重新加载或重新生成封面期间发出的旧请求都不能盖住新状态
+          if (stopped || listSeq.current !== seq || coverEpoch.current !== epoch) return;
+          failureNotified = false;
+          const updates = new Map(result.items.map((item) => [item.id, item]));
+          // 端点漏掉的 id 保持原状态：不能把“这次没返回”当成“没有封面”
+          const refreshedIds: string[] = [];
+          for (const item of assetsRef.current) {
+            const update = updates.get(item.id);
+            if (!update?.hasCover) continue;
+            if (
+              !item.hasCover ||
+              (update.coverStatus === 'succeeded' && item.coverStatus !== 'succeeded')
+            ) {
+              refreshedIds.push(item.id);
+            }
+          }
+          setAssets((current) => {
+            let changed = false;
+            const next = current.map((item) => {
+              const update = updates.get(item.id);
+              if (
+                !update ||
+                !pendingSet.has(item.id) ||
+                (update.hasCover === item.hasCover &&
+                  update.coverStatus === item.coverStatus &&
+                  update.coverError === item.coverError)
+              ) {
+                return item;
+              }
+              changed = true;
+              return {
+                ...item,
+                hasCover: update.hasCover,
+                coverStatus: update.coverStatus,
+                coverError: update.coverError,
+              };
+            });
+            return changed ? next : current;
+          });
+          for (const id of refreshedIds) bumpCoverNonce(id);
+          setSelected((current) => {
+            if (!current || !pendingSet.has(current.id)) return current;
+            const update = updates.get(current.id);
+            if (
+              !update ||
+              (update.hasCover === current.hasCover &&
+                update.coverStatus === current.coverStatus &&
+                update.coverError === current.coverError)
+            ) {
+              return current;
+            }
+            return {
+              ...current,
+              hasCover: update.hasCover,
+              coverStatus: update.coverStatus,
+              coverError: update.coverError,
+            };
+          });
         })
-        .catch(() => undefined);
-    }, 2_000);
-    return () => window.clearTimeout(timer);
-  }, [selected]);
+        .catch(() => {
+          // 持续失败要让人知道，但每 2 秒弹一次 toast 会更烦；每次连续失败只提示一次
+          if (stopped || failureNotified) return;
+          failureNotified = true;
+          toast.error('封面状态刷新失败，稍后会自动重试');
+        })
+        .finally(() => {
+          if (!stopped) timer = window.setTimeout(tick, 2_000);
+        });
+    };
+    timer = window.setTimeout(tick, 2_000);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, [bumpCoverNonce, hasPendingCover]);
+
+  useEffect(() => {
+    if (!selected?.id || !selectedCoverPending) return;
+    const id = selected.id;
+    let stopped = false;
+    let timer = 0;
+    let failureNotified = false;
+    const tick = () => {
+      const epoch = coverEpoch.current;
+      // 详情轮询只为封面服务，用轻量的 /covers，不再每 2 秒拉整份详情
+      void listAssetCovers([id])
+        .then((result) => {
+          if (stopped || coverEpoch.current !== epoch) return;
+          const update = result.items.find((item) => item.id === id);
+          if (!update) return;
+          failureNotified = false;
+          setSelected((current) => {
+            if (!current || current.id !== id) return current;
+            if (
+              current.hasCover === update.hasCover &&
+              current.coverStatus === update.coverStatus &&
+              current.coverError === update.coverError
+            ) {
+              return current;
+            }
+            // 只补封面三字段，避免整对象覆盖把刚切换的收藏状态盖回旧值
+            return {
+              ...current,
+              hasCover: update.hasCover,
+              coverStatus: update.coverStatus,
+              coverError: update.coverError,
+            };
+          });
+          // 列表里这张卡可能不是 pending；详情轮询观察到完成也要刷新这张卡的封面缓存
+          if (update.hasCover && update.coverStatus === 'succeeded') bumpCoverNonce(id);
+        })
+        .catch(() => {
+          if (stopped || failureNotified) return;
+          failureNotified = true;
+          toast.error('封面状态刷新失败，稍后会自动重试');
+        })
+        .finally(() => {
+          if (!stopped) timer = window.setTimeout(tick, 2_000);
+        });
+    };
+    timer = window.setTimeout(tick, 2_000);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, [bumpCoverNonce, selected?.id, selectedCoverPending]);
 
   const selectAsset = useCallback(async (asset: AssetSummary) => {
     const seq = selectSeq.current + 1;
@@ -338,18 +470,18 @@ export default function LibraryPage() {
       if (selectSeq.current !== seq) return;
       setSelected(detail);
       setVersions(versionList.items);
-      setFormat(
-        detail.format === 'package'
-          ? 'react'
-          : detail.format === 'token'
-            ? 'css'
-            : 'json',
-      );
+      setFormat(detail.format === 'package' ? 'react' : detail.format === 'token' ? 'css' : 'json');
       if (showsLivePreview(detail)) {
         try {
-          const current = await getAssetPreview(asset.id);
-          if (selectSeq.current !== seq) return;
-          setPreview(current);
+          // 卡片已经拉过同一版本的预览时直接复用，别点击详情再下载一次 400KB
+          const cached = readCachedAssetPreview(detail.id, detail.version?.id ?? null);
+          if (cached) {
+            if (selectSeq.current === seq) setPreview(cached);
+          } else {
+            const current = await getAssetPreview(asset.id, { signal: assetPreviewSignal() });
+            if (selectSeq.current !== seq) return;
+            setPreview(current);
+          }
         } catch (cause) {
           // 组件和动效预览失败时还能看色板；资产包没有这层退路。
           if (detail.format === 'package') throw cause;
@@ -367,18 +499,21 @@ export default function LibraryPage() {
     }
   }, []);
 
+  const selectedId = selected?.id ?? null;
+  const selectedFormat = selected?.format ?? null;
+
   useEffect(() => {
-    if (!selected) return;
+    if (!selectedId || !selectedFormat) return;
     const allowed =
-      selected.format === 'package'
+      selectedFormat === 'package'
         ? ['react', 'css', 'registry', 'ai', 'json']
-        : selected.format === 'token'
+        : selectedFormat === 'token'
           ? ['css', 'json', 'ai']
           : ['json'];
     if (!allowed.includes(format)) return;
     let active = true;
     setExportData(null);
-    getAssetExport(selected.id, format)
+    getAssetExport(selectedId, format)
       .then((data) => {
         if (active) setExportData(data);
       })
@@ -388,7 +523,8 @@ export default function LibraryPage() {
     return () => {
       active = false;
     };
-  }, [selected, format]);
+    // 只依赖 id/format：封面轮询、收藏切换会换 selected 对象，但不该让代码面板闪一次
+  }, [selectedId, selectedFormat, format]);
 
   const code = useMemo(() => {
     if (!exportData) return '';
@@ -501,13 +637,12 @@ export default function LibraryPage() {
     setBusy(true);
     try {
       const updated = await captureAssetSnapshot(selected.id);
+      // 让所有在途的旧 /covers 响应作废；下一次轮询才能看到这次的新任务
+      coverEpoch.current += 1;
       setSelected((current) => (current?.id === updated.id ? updated : current));
-      setCoverNonce((value) => value + 1);
       setAssets((current) =>
         current.map((item) =>
-          item.id === updated.id
-            ? { ...item, coverStatus: 'pending', coverError: null }
-            : item,
+          item.id === updated.id ? { ...item, coverStatus: 'pending', coverError: null } : item,
         ),
       );
       toast.success('封面生成任务已提交');
@@ -520,10 +655,7 @@ export default function LibraryPage() {
 
   return (
     <div className="mx-auto max-w-7xl space-y-5">
-      <PageHeader
-        title="资产库"
-        description="浏览设计资产，实时预览效果、查看导出代码并一键复制。"
-      >
+      <PageHeader title="资产库" description="浏览设计资产，实时预览效果、查看导出代码并一键复制。">
         <Link href="/design-library">
           <Button className="gap-2">
             <Sparkles className="h-4 w-4" />
@@ -543,6 +675,8 @@ export default function LibraryPage() {
           </Button>
         )}
       </PageHeader>
+
+      <PublishTaskNotice showLibraryLink={false} onRecovered={() => void load()} />
 
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex flex-wrap gap-1 rounded-md border p-1">
@@ -638,11 +772,7 @@ export default function LibraryPage() {
             <Box className="h-10 w-10 text-muted-foreground" />
             <div>
               <p className="font-medium">
-                {hasFilter
-                  ? '没有匹配的资产'
-                  : canSeed
-                    ? '还没有设计资产'
-                    : '这一类还没有资产'}
+                {hasFilter ? '没有匹配的资产' : canSeed ? '还没有设计资产' : '这一类还没有资产'}
               </p>
               <p className="mt-1 text-sm text-muted-foreground">
                 {hasFilter
@@ -655,7 +785,11 @@ export default function LibraryPage() {
             <div className="flex gap-2">
               {canSeed && !hasFilter && (
                 <Button onClick={() => void seed()} disabled={busy} className="gap-2">
-                  {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Box className="h-4 w-4" />}
+                  {busy ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Box className="h-4 w-4" />
+                  )}
                   创建示例按钮
                 </Button>
               )}
@@ -671,12 +805,10 @@ export default function LibraryPage() {
             const meta = metaOf(asset.kind);
             const Icon = meta.icon;
             return (
-              <button
+              <div
                 key={asset.id}
-                type="button"
-                onClick={() => void selectAsset(asset)}
                 className={cn(
-                  'group overflow-hidden rounded-lg border text-left transition',
+                  'group relative overflow-hidden rounded-lg border text-left transition',
                   selected?.id === asset.id
                     ? 'border-primary ring-2 ring-primary/20'
                     : 'hover:border-primary/40',
@@ -692,7 +824,7 @@ export default function LibraryPage() {
                     <img
                       src={assetCoverUrl(
                         asset.id,
-                        `${asset.version?.id ?? 'v1'}-${coverNonce}`,
+                        `${asset.version?.id ?? 'v1'}-${coverNonces[asset.id] ?? 0}`,
                       )}
                       alt={`${asset.name} 封面`}
                       className="h-full w-full object-cover"
@@ -726,6 +858,15 @@ export default function LibraryPage() {
                       {asset.name}
                     </div>
                   )}
+                  {asset.animated && !reducedMotion && (
+                    <AssetLivePreview
+                      // 版本变化时换实例，避免旧版本的预览在 reset effect 之前闪一帧
+                      key={`${asset.id}:${asset.version?.id ?? 'noversion'}`}
+                      assetId={asset.id}
+                      versionId={asset.version?.id ?? null}
+                      label={asset.name}
+                    />
+                  )}
                   <Badge
                     variant="secondary"
                     className="absolute left-3 top-3 z-10 gap-1 text-[11px]"
@@ -740,7 +881,9 @@ export default function LibraryPage() {
                     <div className="min-w-0">
                       <p className="truncate text-sm font-medium">{asset.name}</p>
                       {asset.description && (
-                        <p className="truncate text-xs text-muted-foreground">{asset.description}</p>
+                        <p className="truncate text-xs text-muted-foreground">
+                          {asset.description}
+                        </p>
                       )}
                     </div>
                     {asset.favorite && <Heart className="h-4 w-4 fill-rose-500 text-rose-500" />}
@@ -758,7 +901,14 @@ export default function LibraryPage() {
                     )}
                   </div>
                 </div>
-              </button>
+                {/* 整卡点击区压在预览上方；重播按钮 z-20 在它之上 */}
+                <button
+                  type="button"
+                  aria-label={`查看 ${asset.name} 详情`}
+                  onClick={() => void selectAsset(asset)}
+                  className="absolute inset-0 z-10 cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
+                />
+              </div>
             );
           })}
         </div>
@@ -784,7 +934,7 @@ export default function LibraryPage() {
 
       {selected && (
         <Card>
-          <CardHeader className="flex flex-row items-start justify-between gap-4">
+          <CardHeader className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <CardTitle className="text-lg">{selected.name}</CardTitle>
@@ -813,7 +963,7 @@ export default function LibraryPage() {
                 ))}
               </div>
             </div>
-            <div className="flex shrink-0 gap-2">
+            <div className="flex flex-wrap gap-2 sm:shrink-0">
               {selected.format === 'package' && (
                 <Button
                   variant="outline"
@@ -836,7 +986,9 @@ export default function LibraryPage() {
                 className="gap-1.5"
                 onClick={() => void favorite()}
               >
-                <Heart className={cn('h-3.5 w-3.5', selected.favorite && 'fill-rose-500 text-rose-500')} />
+                <Heart
+                  className={cn('h-3.5 w-3.5', selected.favorite && 'fill-rose-500 text-rose-500')}
+                />
                 {selected.favorite ? '已收藏' : '收藏'}
               </Button>
               <Button
@@ -872,7 +1024,9 @@ export default function LibraryPage() {
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <span className="text-sm font-medium">{previewTitle(selected, Boolean(preview))}</span>
+                    <span className="text-sm font-medium">
+                      {previewTitle(selected, Boolean(preview))}
+                    </span>
                     {busy && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />}
                   </div>
                   {showsLivePreview(selected) && (preview || selected.format === 'package') && (
@@ -880,7 +1034,8 @@ export default function LibraryPage() {
                       <span className="text-xs text-muted-foreground">预览宽度</span>
                       <div className="flex gap-1 rounded-md border p-1">
                         {(['desktop', 'tablet', 'mobile'] as const).map((item) => {
-                          const Icon = item === 'desktop' ? Monitor : item === 'tablet' ? Tablet : Smartphone;
+                          const Icon =
+                            item === 'desktop' ? Monitor : item === 'tablet' ? Tablet : Smartphone;
                           const label = item === 'desktop' ? '宽' : item === 'tablet' ? '中' : '窄';
                           return (
                             <Button
@@ -939,7 +1094,9 @@ export default function LibraryPage() {
                         ) : (
                           <>
                             <Palette className="h-8 w-8 text-muted-foreground" />
-                            <p className="text-sm text-muted-foreground">{paletteEmptyCopy(selected.kind)}</p>
+                            <p className="text-sm text-muted-foreground">
+                              {paletteEmptyCopy(selected.kind)}
+                            </p>
                           </>
                         )}
                       </div>
@@ -1075,7 +1232,12 @@ export default function LibraryPage() {
                     size="sm"
                     className="gap-1.5"
                     disabled={!code}
-                    onClick={() => void copy(code, availableCodeTabs.find((item) => item.value === format)?.label ?? '代码')}
+                    onClick={() =>
+                      void copy(
+                        code,
+                        availableCodeTabs.find((item) => item.value === format)?.label ?? '代码',
+                      )
+                    }
                   >
                     <Copy className="h-3.5 w-3.5" />
                     复制
@@ -1086,7 +1248,11 @@ export default function LibraryPage() {
                     className="gap-1.5"
                     disabled={!preview}
                     onClick={() =>
-                      preview && void copy(preview.fragment || preview.html, preview.fragment ? '组件 HTML' : 'HTML')
+                      preview &&
+                      void copy(
+                        preview.fragment || preview.html,
+                        preview.fragment ? '组件 HTML' : 'HTML',
+                      )
                     }
                   >
                     <Check className="h-3.5 w-3.5" />
@@ -1135,7 +1301,9 @@ export default function LibraryPage() {
                       {new Date(version.publishedAt ?? version.createdAt).toLocaleString('zh-CN')}
                     </span>
                     {version.fileCount > 0 && (
-                      <span className="text-xs text-muted-foreground">{version.fileCount} 个文件</span>
+                      <span className="text-xs text-muted-foreground">
+                        {version.fileCount} 个文件
+                      </span>
                     )}
                   </div>
                   <p className="text-sm">{version.summary || '无摘要'}</p>
@@ -1188,10 +1356,12 @@ export default function LibraryPage() {
                           <span className="font-mono">{file.path}</span>
                         </summary>
                         <pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap text-[11px] leading-relaxed">
-                          {file.before ? `--- before
+                          {file.before
+                            ? `--- before
 ${file.before}
 
-` : ''}
+`
+                            : ''}
                           {file.after ?? ''}
                         </pre>
                       </details>

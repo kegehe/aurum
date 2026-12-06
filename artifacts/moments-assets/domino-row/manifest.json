@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-domino-row",
+  "name": "微交互 · 多米诺倒伏",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Domino Row（多米诺倒伏）：七根 7×44 的细牌绕底边向右依次倒 48°，延迟 80ms。倒伏用 ease-in、复位用 ease-out：倒与起用不同曲线才有重力感。角度别超过 50°，过了就没有「互相倚靠」的意思了。",
+  "whenToUse": "需要「七根 7×44 的细牌绕底边向右依次倒 48°，延迟 80ms」这类反馈时；触发方式为 continuous，时长 1600ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Domino Row",
+    "多米诺",
+    "序列",
+    "重力"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/domino-row.tsx",
+      "target": "components/moments/domino-row.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/domino-row.css",
+      "target": "components/moments/domino-row.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "多米诺倒伏",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "1600ms",
+    "easing": "ease-in",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "七根 7×44 的细牌绕底边向右依次倒 48°，延迟 80ms。倒伏用 ease-in、复位用 ease-out：倒与起用不同曲线才有重力感。角度别超过 50°，过了就没有「互相倚靠」的意思了。",
+    "usage": "用于多米诺倒伏这类微反馈；1600ms / ease-in",
+    "examples": [
+      "<DominoRow />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

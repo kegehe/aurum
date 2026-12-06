@@ -1,0 +1,14 @@
+# 依赖与构建产物
+node_modules/
+dist/
+build/
+.next/
+coverage/
+storage/
+*.tsbuildinfo
+
+# 包管理器生成，格式由 pnpm 维护；交给 Prettier 会与 pnpm 反复互相改写
+pnpm-lock.yaml
+
+# 本地工具配置（未入库），不参与仓库统一格式
+.qoder/

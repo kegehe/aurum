@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-dot-revolve",
+  "name": "微交互 · 绕环光点",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Dot Revolve（绕环光点）：一个亮点沿圆环匀速绕行，身后跟一段渐隐的弧作为拖尾。点要略大于线宽，拖尾方向永远在点的后方 40° 内。",
+  "whenToUse": "需要「一个亮点沿圆环匀速绕行，身后跟一段渐隐的弧作为拖尾」这类反馈时；触发方式为 continuous，时长 1400ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Dot Revolve",
+    "环绕",
+    "拖尾",
+    "加载"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/dot-revolve.tsx",
+      "target": "components/moments/dot-revolve.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/dot-revolve.css",
+      "target": "components/moments/dot-revolve.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "绕环光点",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "1400ms",
+    "easing": "linear",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "一个亮点沿圆环匀速绕行，身后跟一段渐隐的弧作为拖尾。点要略大于线宽，拖尾方向永远在点的后方 40° 内。",
+    "usage": "用于绕环光点这类微反馈；1400ms / linear",
+    "examples": [
+      "<DotRevolve />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

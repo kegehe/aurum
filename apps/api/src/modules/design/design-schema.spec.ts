@@ -288,10 +288,7 @@ describe('design component media', () => {
 
   it('rejects media on v1 components', () => {
     expect(() =>
-      validateDesignContent(
-        'component',
-        mediaComponent({ schemaVersion: 'aurum.component.v1' }),
-      ),
+      validateDesignContent('component', mediaComponent({ schemaVersion: 'aurum.component.v1' })),
     ).toThrow('只支持 aurum.component.v2');
   });
 

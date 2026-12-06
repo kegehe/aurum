@@ -20,17 +20,26 @@ async function proxy(request: Request, context: { params: Promise<{ path: string
     process.env.NODE_ENV === 'production' &&
     (!dashboardKey || request.headers.get(DASHBOARD_GATEWAY_HEADER) !== dashboardKey)
   ) {
-    return NextResponse.json({ message: 'Dashboard gateway authentication is required' }, { status: 401 });
+    return NextResponse.json(
+      { message: 'Dashboard gateway authentication is required' },
+      { status: 401 },
+    );
   }
-  const upstreamBase = process.env.API_INTERNAL_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000/api';
+  const upstreamBase =
+    process.env.API_INTERNAL_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000/api';
   if (!/^https?:\/\//i.test(upstreamBase)) {
-    return NextResponse.json({ message: 'API_INTERNAL_URL must be an absolute server URL' }, { status: 503 });
+    return NextResponse.json(
+      { message: 'API_INTERNAL_URL must be an absolute server URL' },
+      { status: 503 },
+    );
   }
   const { path } = await context.params;
   if (path[0] !== 'design') {
     return NextResponse.json({ message: 'Not found' }, { status: 404 });
   }
-  const upstream = new URL(`${upstreamBase.replace(/\/$/, '')}/${path.map(encodeURIComponent).join('/')}`);
+  const upstream = new URL(
+    `${upstreamBase.replace(/\/$/, '')}/${path.map(encodeURIComponent).join('/')}`,
+  );
   upstream.search = new URL(request.url).search;
   const headers = new Headers();
   const contentType = request.headers.get('content-type');

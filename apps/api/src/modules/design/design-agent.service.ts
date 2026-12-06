@@ -105,8 +105,8 @@ export class DesignAgentService {
    * 让模型只修被拒的那一处，返回修好的 content（失败返回 null）。
    *
    * 存在的理由：`parseResult` 不做 schema 校验，第一次真正的校验发生在
-   * `createCandidate` → `validateDesignContent`，而它抛错会让**整批** ai_generate
-   * 任务判死。模型写 `color-mix()`、具名颜色、`calc()`、值里带 `;` 都是常见的，
+   * `validateDesignContent`，而它抛错会让**整批**生成任务判死。模型写
+   * `color-mix()`、具名颜色、`calc()`、值里带 `;` 都是常见的，
    * 于是"外行说一句话就看到设计任务失败"。把错误原文回喂一次，绝大多数能自愈；
    * 这也是唯一能同时保住"错误信息可读"和"任务不整体失败"的做法。
    */

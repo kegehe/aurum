@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-eclipse-half",
+  "name": "微交互 · 月食弧",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Eclipse Half（月食弧）：一段弧一边增长一边绕中心旋转，像日食的亮边扫过。弧长与角度同时变，才能读出「在走」而不是「在转」。",
+  "whenToUse": "需要「一段弧一边增长一边绕中心旋转，像日食的亮边扫过」这类反馈时；触发方式为 continuous，时长 1600ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Eclipse Half",
+    "弧线",
+    "旋转",
+    "加载"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/eclipse-half.tsx",
+      "target": "components/moments/eclipse-half.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/eclipse-half.css",
+      "target": "components/moments/eclipse-half.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "月食弧",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "1600ms",
+    "easing": "cubic-bezier(0.65,0,0.35,1)",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "一段弧一边增长一边绕中心旋转，像日食的亮边扫过。弧长与角度同时变，才能读出「在走」而不是「在转」。",
+    "usage": "用于月食弧这类微反馈；1600ms / cubic-bezier(0.65,0,0.35,1)",
+    "examples": [
+      "<EclipseHalf />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

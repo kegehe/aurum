@@ -266,6 +266,33 @@ describe('ResourceRepository findIds', () => {
   });
 });
 
+describe('ResourceRepository findCatalogBatch', () => {
+  it('selects metadata only and does not touch file bytes or storage paths', async () => {
+    const { repository, prisma } = createRepository();
+    prisma.resource.findMany.mockResolvedValue([]);
+    const where = { deletedAt: null, title: { contains: '春' } };
+    const orderBy = [{ createdAt: 'desc' as const }, { id: 'asc' as const }];
+
+    await repository.findCatalogBatch({ where, orderBy, skip: 500, take: 500 });
+
+    const query = prisma.resource.findMany.mock.calls[0][0];
+    expect(query.where).toBe(where);
+    expect(query.orderBy).toBe(orderBy);
+    expect(query.skip).toBe(500);
+    expect(query.take).toBe(500);
+    expect(query).not.toHaveProperty('include');
+    expect(query.select.files).toBeUndefined();
+    expect(query.select).toMatchObject({
+      title: true,
+      originalFilename: true,
+      sizeBytes: true,
+      category: { select: { name: true } },
+      locators: { where: { locatorType: 'download' }, take: 1, select: { lastError: true } },
+    });
+    expect(JSON.stringify(query.select)).not.toContain('storagePath');
+  });
+});
+
 describe('ResourceRepository batch chunking', () => {
   it('splits large id lists to stay under the SQLite variable limit', async () => {
     const { repository, prisma } = createRepository();
@@ -276,5 +303,32 @@ describe('ResourceRepository batch chunking', () => {
     expect(prisma.resource.updateMany).toHaveBeenCalledTimes(2);
     expect(prisma.resource.updateMany.mock.calls[0][0].where.id.in).toHaveLength(500);
     expect(prisma.resource.updateMany.mock.calls[1][0].where.id.in).toHaveLength(1);
+  });
+});
+
+describe('ResourceRepository findWithFilesByIds', () => {
+  it('dedupes ids and keeps active resources in the result for per-item skip reasons', async () => {
+    const { repository, prisma } = createRepository();
+    prisma.resource.findMany.mockResolvedValue([]);
+
+    await repository.findWithFilesByIds(['r1', 'r1', 'r2']);
+
+    expect(prisma.resource.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.resource.findMany).toHaveBeenCalledWith({
+      where: { id: { in: ['r1', 'r2'] } },
+      select: { id: true, deletedAt: true, files: { select: { storagePath: true } } },
+    });
+  });
+
+  it('splits large id lists to stay under the SQLite variable limit', async () => {
+    const { repository, prisma } = createRepository();
+    prisma.resource.findMany.mockResolvedValue([]);
+    const ids = Array.from({ length: 501 }, (_, index) => `r${index}`);
+
+    await repository.findWithFilesByIds(ids);
+
+    expect(prisma.resource.findMany).toHaveBeenCalledTimes(2);
+    expect(prisma.resource.findMany.mock.calls[0][0].where.id.in).toHaveLength(500);
+    expect(prisma.resource.findMany.mock.calls[1][0].where.id.in).toHaveLength(1);
   });
 });

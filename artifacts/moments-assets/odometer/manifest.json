@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-odometer",
+  "name": "微交互 · 滚轮计数",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Odometer（滚轮计数）：数字像里程表一样竖向滚动：旧数字向上滑出、新数字从下滑入，两位数字各滚各的。滚动期间容器要有上下渐隐遮罩，否则会露出多余笔画。",
+  "whenToUse": "需要「数字像里程表一样竖向滚动：旧数字向上滑出、新数字从下滑入，两位数字各滚各的」这类反馈时；触发方式为 continuous，时长 700ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Odometer",
+    "数字",
+    "滚动",
+    "计数"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/odometer.tsx",
+      "target": "components/moments/odometer.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/odometer.css",
+      "target": "components/moments/odometer.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "滚轮计数",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "700ms",
+    "easing": "cubic-bezier(0.22,1,0.36,1)",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "数字像里程表一样竖向滚动：旧数字向上滑出、新数字从下滑入，两位数字各滚各的。滚动期间容器要有上下渐隐遮罩，否则会露出多余笔画。",
+    "usage": "用于滚轮计数这类微反馈；700ms / cubic-bezier(0.22,1,0.36,1)",
+    "examples": [
+      "<Odometer />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

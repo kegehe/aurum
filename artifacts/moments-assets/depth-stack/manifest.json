@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-depth-stack",
+  "name": "微交互 · 纵深堆叠",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Depth Stack（纵深堆叠）：四张 74×52 的卡片按景深从左上铺到右下：最前那张最亮（#bebebe）且几乎不转，后面三张逐张压暗并各转 3~5°。亮度差是这张图的骨架，尺寸差反而要小。",
+  "whenToUse": "需要「四张 74×52 的卡片按景深从左上铺到右下：最前那张最亮（#bebebe）且几乎不…」这类反馈时；触发方式为 continuous，时长 1400ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Depth Stack",
+    "堆叠",
+    "景深",
+    "视差"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/depth-stack.tsx",
+      "target": "components/moments/depth-stack.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/depth-stack.css",
+      "target": "components/moments/depth-stack.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "纵深堆叠",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "1400ms",
+    "easing": "cubic-bezier(0.22,1,0.36,1)",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "四张 74×52 的卡片按景深从左上铺到右下：最前那张最亮（#bebebe）且几乎不转，后面三张逐张压暗并各转 3~5°。亮度差是这张图的骨架，尺寸差反而要小。",
+    "usage": "用于纵深堆叠这类微反馈；1400ms / cubic-bezier(0.22,1,0.36,1)",
+    "examples": [
+      "<DepthStack />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

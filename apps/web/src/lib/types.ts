@@ -156,6 +156,8 @@ export interface SearchResourcesParams {
   updatedAtRange?: { start?: string; end?: string };
   sizeRange?: { min?: number; max?: number };
   isFavorite?: boolean;
+  /** 仅返回内容重复的资源（duplicateOfId 非空） */
+  duplicateOnly?: boolean;
   processingStatus?: ProcessingStatus;
   includeDeleted?: boolean;
   /** 仅返回回收站中的资源（deletedAt 非空） */

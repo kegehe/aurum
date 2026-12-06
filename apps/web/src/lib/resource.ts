@@ -22,7 +22,9 @@ export function hasLocalThumbnail(resource: { acquisitionMode?: AcquisitionMode 
 
 /** 能否作为设计素材：只有图片/视频。 */
 export function isDesignMediaType(resource: { resourceType: string }): boolean {
-  return resource.resourceType === ResourceType.image || resource.resourceType === ResourceType.video;
+  return (
+    resource.resourceType === ResourceType.image || resource.resourceType === ResourceType.video
+  );
 }
 
 export function designMediaHref(id: string): string {

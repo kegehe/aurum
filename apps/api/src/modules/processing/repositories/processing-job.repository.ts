@@ -79,10 +79,7 @@ export class ProcessingJobRepository {
       where: {
         status: JobStatus.processing,
         ...(options.afterId ? { id: { gt: options.afterId } } : {}),
-        OR: [
-          { updatedAt: { lte: noHeartbeatBefore } },
-          { startedAt: { lte: startedBefore } },
-        ],
+        OR: [{ updatedAt: { lte: noHeartbeatBefore } }, { startedAt: { lte: startedBefore } }],
       },
       orderBy: { id: 'asc' },
       take: options.take,
@@ -168,10 +165,7 @@ export class ProcessingJobRepository {
    * startedAt 为 null 时显式匹配 null（历史数据），不能退化成「只按 status 匹配」，
    * 否则会误伤期间被重新认领的任务。
    */
-  private processingWhere(
-    id: string,
-    startedAt: Date | null,
-  ): Prisma.ProcessingJobWhereInput {
+  private processingWhere(id: string, startedAt: Date | null): Prisma.ProcessingJobWhereInput {
     return { id, status: JobStatus.processing, startedAt };
   }
 

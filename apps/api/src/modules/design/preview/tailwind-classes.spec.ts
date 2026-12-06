@@ -17,9 +17,10 @@ describe('collectTailwindClasses', () => {
 
   it('merges explicit tailwindClasses with scanned ones', () => {
     expect(
-      collectTailwindClasses([{ path: 'a.tsx', content: "className={cn('scanned')}" }], [
-        'declared',
-      ]),
+      collectTailwindClasses(
+        [{ path: 'a.tsx', content: "className={cn('scanned')}" }],
+        ['declared'],
+      ),
     ).toEqual(expect.arrayContaining(['declared', 'scanned']));
   });
 

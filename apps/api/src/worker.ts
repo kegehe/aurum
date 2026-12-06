@@ -8,7 +8,7 @@ import { NestFactory } from '@nestjs/core';
  * 缩略图、转码、文本提取这类 CPU/IO 密集任务因此不再和接口请求抢同一个事件循环。
  *
  * 分工由环境变量决定（默认全开 = 单进程跑全部）：
- * - API 进程设 EXECUTION_ENABLED=false → 只入队，不认领处理任务
+ * - API 进程设 EXECUTION_ENABLED=false → 只入队，不认领处理任务与设计任务（AI / 渲染）
  * - Worker 进程默认关掉摄入调度（下面兜底），摄入同步的单飞与并发假设只在单进程内成立
  *
  * 必须以 apps/api 为工作目录运行：.env 与 STORAGE_ROOT 都按该目录解析。

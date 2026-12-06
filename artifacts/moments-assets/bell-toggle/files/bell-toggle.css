@@ -1,0 +1,164 @@
+.mo {
+  --mo-ink: #f2f2f2;
+  --mo-soft: #d6d6d6;
+  --mo-dim: #8a8a8a;
+  --mo-track: #2a2a2a;
+  --mo-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --mo-out: cubic-bezier(0.22, 1, 0.36, 1);
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  color: var(--mo-ink);
+  font:
+    500 11px/1 ui-sans-serif,
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.mo *,
+.mo *::before,
+.mo *::after {
+  box-sizing: border-box;
+}
+/* 组件内联的 <defs> 容器（goo filter、clipPath）：占零尺寸，不参与布局 */
+.mo-defs {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mo *,
+  .mo *::before,
+  .mo *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}
+
+.mo--bell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.mo--bell .mo-bell-tile {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 72px;
+  height: 72px;
+  border-radius: 20px;
+  background: #262626;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+  transition:
+    background 0.3s ease,
+    box-shadow 0.3s ease;
+}
+/* 参考里「开」是一块近白的底板 + 深色铃铛，而不是稍微亮一点的深灰 */
+.mo--bell .mo-bell-tile[data-on='true'] {
+  background: linear-gradient(170deg, #f4f4f4, #cfcfcf);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.6),
+    0 10px 22px rgba(0, 0, 0, 0.45);
+}
+.mo--bell .mo-bell-tile svg {
+  width: 28px;
+  height: 28px;
+  stroke: #cfcfcf;
+  stroke-width: 1.8;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transform-origin: 50% 0%;
+  transition: stroke 0.3s ease;
+}
+.mo--bell .mo-bell-tile[data-on='true'] svg {
+  stroke: #1b1b1b;
+}
+.mo--bell .mo-bell-tile[data-ring='true'] svg {
+  animation: moBellRing 0.9s cubic-bezier(0.36, 0, 0.64, 1);
+}
+.mo--bell .mo-bell-badge {
+  position: absolute;
+  right: -5px;
+  top: -5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--mo-ink);
+  color: #141414;
+  font-size: 9px;
+  font-weight: 700;
+  transform: scale(0);
+  transition:
+    transform 0.35s var(--mo-spring),
+    background 0.3s ease,
+    color 0.3s ease;
+}
+.mo--bell .mo-bell-badge[data-on='true'] {
+  transform: scale(1);
+  background: #161616;
+  color: #f2f2f2;
+}
+.mo--bell .mo-bell-label {
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  color: var(--mo-dim);
+  transition: color 0.3s ease;
+}
+.mo--bell .mo-bell-tile[data-on='true'] ~ .mo-bell-label {
+  color: var(--mo-ink);
+}
+@keyframes moBellRing {
+  0% {
+    transform: rotate(0deg);
+  }
+  15% {
+    transform: rotate(14deg);
+  }
+  32% {
+    transform: rotate(-12deg);
+  }
+  50% {
+    transform: rotate(9deg);
+  }
+  68% {
+    transform: rotate(-6deg);
+  }
+  84% {
+    transform: rotate(3deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+.mo-preview {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  box-sizing: border-box;
+  background: #0b0b0b;
+}
+@media (min-width: 1000px) {
+  .mo-preview > .mo {
+    transform: scale(2.8);
+  }
+}

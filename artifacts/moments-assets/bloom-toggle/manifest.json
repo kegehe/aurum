@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-bloom-toggle",
+  "name": "微交互 · 花瓣展开",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Bloom Toggle（花瓣展开）：六片花瓣从中心 0.6 倍展开到 1 倍，并用 60ms 级联延迟形成开花顺序；中心花蕊固定不动，否则整朵会像在漂移。",
+  "whenToUse": "需要「六片花瓣从中心 0.6 倍展开到 1 倍，并用 60ms 级联延迟形成开花顺序」这类反馈时；触发方式为 continuous，时长 1600ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Bloom Toggle",
+    "花瓣",
+    "开关",
+    "级联"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/bloom-toggle.tsx",
+      "target": "components/moments/bloom-toggle.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/bloom-toggle.css",
+      "target": "components/moments/bloom-toggle.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "花瓣展开",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "1600ms",
+    "easing": "cubic-bezier(0.34,1.4,0.64,1)",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "六片花瓣从中心 0.6 倍展开到 1 倍，并用 60ms 级联延迟形成开花顺序；中心花蕊固定不动，否则整朵会像在漂移。",
+    "usage": "用于花瓣展开这类微反馈；1600ms / cubic-bezier(0.34,1.4,0.64,1)",
+    "examples": [
+      "<BloomToggle />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

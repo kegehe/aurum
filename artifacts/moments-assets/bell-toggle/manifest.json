@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-bell-toggle",
+  "name": "微交互 · 铃铛开关",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Bell Toggle（铃铛开关）：开启时铃铛以顶部为轴左右各摆 14°，三次衰减后停住，右上角同时弹出计数徽标。摆动的轴心必须在铃铛顶部，居中旋转会像在摇头。",
+  "whenToUse": "需要「开启时铃铛以顶部为轴左右各摆 14°，三次衰减后停住，右上角同时弹出计数徽标」这类反馈时；触发方式为 on-press，时长 900ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Bell Toggle",
+    "铃铛",
+    "摆动",
+    "徽标"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/bell-toggle.tsx",
+      "target": "components/moments/bell-toggle.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/bell-toggle.css",
+      "target": "components/moments/bell-toggle.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "铃铛开关",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "on-press",
+    "duration": "900ms",
+    "easing": "cubic-bezier(0.36,0,0.64,1)",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "开启时铃铛以顶部为轴左右各摆 14°，三次衰减后停住，右上角同时弹出计数徽标。摆动的轴心必须在铃铛顶部，居中旋转会像在摇头。",
+    "usage": "用于铃铛开关这类微反馈；900ms / cubic-bezier(0.36,0,0.64,1)",
+    "examples": [
+      "<BellToggle />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

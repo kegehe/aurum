@@ -1,0 +1,129 @@
+.mo {
+  --mo-ink: #f2f2f2;
+  --mo-soft: #d6d6d6;
+  --mo-dim: #8a8a8a;
+  --mo-track: #2a2a2a;
+  --mo-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --mo-out: cubic-bezier(0.22, 1, 0.36, 1);
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  color: var(--mo-ink);
+  font:
+    500 11px/1 ui-sans-serif,
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.mo *,
+.mo *::before,
+.mo *::after {
+  box-sizing: border-box;
+}
+/* 组件内联的 <defs> 容器（goo filter、clipPath）：占零尺寸，不参与布局 */
+.mo-defs {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mo *,
+  .mo *::before,
+  .mo *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}
+
+/* 参考的卫星按钮是浅灰底 + 白图标，沿上弧排开；中心是白圆 + 深色叉。 */
+.mo--radial {
+  position: relative;
+  width: 122px;
+  height: 104px;
+}
+.mo--radial .mo-radial-center {
+  position: absolute;
+  left: 50%;
+  top: 71px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  margin: -22px 0 0 -22px;
+  border-radius: 999px;
+  background: var(--mo-ink);
+  color: #141414;
+  transition: transform 0.5s var(--mo-spring);
+  z-index: 2;
+}
+.mo--radial .mo-radial-center svg {
+  width: 15px;
+  height: 15px;
+  stroke: #141414;
+  stroke-width: 2;
+  stroke-linecap: round;
+  transition: transform 0.5s var(--mo-spring);
+}
+.mo--radial[data-open='true'] .mo-radial-center {
+  transform: scale(0.94);
+}
+.mo--radial[data-open='true'] .mo-radial-center svg {
+  transform: rotate(45deg);
+}
+.mo--radial .mo-radial-item {
+  position: absolute;
+  left: 50%;
+  top: 71px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  margin: -18px 0 0 -18px;
+  border-radius: 999px;
+  background: #6e6e6e;
+  opacity: 0;
+  transform: translate(0, 0) scale(0.4);
+  transition:
+    transform 0.5s var(--mo-spring),
+    opacity 0.25s ease;
+}
+.mo--radial[data-open='true'] .mo-radial-item {
+  opacity: 1;
+}
+.mo--radial .mo-radial-item svg {
+  width: 16px;
+  height: 16px;
+  stroke: #f2f2f2;
+  stroke-width: 1.7;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.mo-preview {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  box-sizing: border-box;
+  background: #0b0b0b;
+}
+@media (min-width: 1000px) {
+  .mo-preview > .mo {
+    transform: scale(2.8);
+  }
+}

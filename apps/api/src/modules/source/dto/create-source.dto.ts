@@ -69,6 +69,7 @@ export class CreateSourceDto {
   @Max(60000)
   downloadIntervalMs?: number;
 
+  /** 同步下载并发；1 = 串行下载，缺省 4（同步时按此值实际执行） */
   @IsOptional()
   @IsInt()
   @Min(1)

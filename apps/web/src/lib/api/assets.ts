@@ -17,6 +17,8 @@ export interface AssetSummary {
   palette: string[];
   states: string[];
   tokens: string[];
+  /** 有可播放的动态效果：动效资产，或 manifest 声明了 motion 的组件 */
+  animated: boolean;
   version: {
     id: string;
     versionNumber: number;
@@ -238,6 +240,15 @@ export interface AssetExport {
   collisions?: string[];
 }
 
+export interface AssetCoverStatus {
+  id: string;
+  hasCover: boolean;
+  coverStatus: AssetSummary['coverStatus'];
+  coverError: string | null;
+}
+
+const COVER_STATUS_BATCH = 100;
+
 export function listAssets(params: {
   kind?: string;
   subtype?: string;
@@ -245,11 +256,30 @@ export function listAssets(params: {
   q?: string;
   status?: string;
   favorite?: string;
+  /** 'true' = 动效资产（kind=animation 或微交互组件） */
+  animated?: string;
   sort?: string;
   cursor?: string;
   limit?: number;
 }) {
   return designGet<{ items: AssetSummary[]; nextCursor: string | null }>('/design/assets', params);
+}
+
+/**
+ * 只查这些资产的封面状态。超过 100 个时拆成多次请求。
+ * id 用逗号拼进一个参数：重复的 ids= 超过 20 个时，Express 的 qs 会把它收成对象。
+ */
+export async function listAssetCovers(ids: string[]) {
+  const unique = [...new Set(ids.filter(Boolean))];
+  if (unique.length === 0) return { items: [] as AssetCoverStatus[] };
+  const pages = await Promise.all(
+    Array.from({ length: Math.ceil(unique.length / COVER_STATUS_BATCH) }, (_, index) =>
+      designGet<{ items: AssetCoverStatus[] }>('/design/assets/covers', {
+        ids: unique.slice(index * COVER_STATUS_BATCH, (index + 1) * COVER_STATUS_BATCH).join(','),
+      }),
+    ),
+  );
+  return { items: pages.flatMap((page) => page.items) };
 }
 
 export function getAsset(idOrSlug: string) {
@@ -261,8 +291,31 @@ export function assetCoverUrl(idOrSlug: string, versionId?: string) {
   return `/api/design-proxy/design/assets/${encodeURIComponent(idOrSlug)}/cover${suffix}`;
 }
 
-export function getAssetPreview(idOrSlug: string) {
-  return designGet<AssetPreview>(`/design/assets/${encodeURIComponent(idOrSlug)}/preview`);
+/**
+ * 预览编译的客户端超时。
+ *
+ * 后端 renderer 路径 25s 超时；没有 renderer 时 CSS 与打包各 20s（最坏 40s）。
+ * 60s 只做代理层/服务卡死的兜底，正常编译 1s 内完成。
+ */
+export const ASSET_PREVIEW_TIMEOUT_MS = 60_000;
+
+/** 兼容没有 AbortSignal.timeout 的旧 WebView / Safari */
+export function assetPreviewSignal(): AbortSignal | undefined {
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    return AbortSignal.timeout(ASSET_PREVIEW_TIMEOUT_MS);
+  }
+  if (typeof AbortController === 'undefined') return undefined;
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), ASSET_PREVIEW_TIMEOUT_MS);
+  return controller.signal;
+}
+
+export function getAssetPreview(idOrSlug: string, options?: RequestInit) {
+  return designGet<AssetPreview>(
+    `/design/assets/${encodeURIComponent(idOrSlug)}/preview`,
+    undefined,
+    options,
+  );
 }
 
 export function getAssetExport(
@@ -284,11 +337,7 @@ export function listAssetVersions(idOrSlug: string) {
   );
 }
 
-export function diffAssetVersions(
-  idOrSlug: string,
-  versionId: string,
-  againstVersionId: string,
-) {
+export function diffAssetVersions(idOrSlug: string, versionId: string, againstVersionId: string) {
   return designGet<AssetVersionDiff>(
     `/design/assets/${encodeURIComponent(idOrSlug)}/versions/${encodeURIComponent(versionId)}/diff`,
     { againstVersionId },
@@ -313,16 +362,13 @@ export function generateTokenPatch(
   content: Record<string, unknown>,
   request: string,
 ) {
-  return designPost<TokenPatchResult>(
-    `/design/assets/${encodeURIComponent(idOrSlug)}/token-ai`,
-    { content, request },
-  );
+  return designPost<TokenPatchResult>(`/design/assets/${encodeURIComponent(idOrSlug)}/token-ai`, {
+    content,
+    request,
+  });
 }
 
-export function checkTokenContrast(
-  idOrSlug: string,
-  content: Record<string, unknown>,
-) {
+export function checkTokenContrast(idOrSlug: string, content: Record<string, unknown>) {
   return designPost<TokenContrastReport>(
     `/design/assets/${encodeURIComponent(idOrSlug)}/token-contrast`,
     { content },
@@ -334,10 +380,10 @@ export function saveTokenVersion(
   content: Record<string, unknown>,
   summary?: string,
 ) {
-  return designPost<AssetDetail>(
-    `/design/assets/${encodeURIComponent(idOrSlug)}/token-versions`,
-    { content, summary },
-  );
+  return designPost<AssetDetail>(`/design/assets/${encodeURIComponent(idOrSlug)}/token-versions`, {
+    content,
+    summary,
+  });
 }
 
 export function saveAssetVersion(
@@ -350,10 +396,7 @@ export function saveAssetVersion(
     baseVersionId?: string;
   },
 ) {
-  return designPost<AssetDetail>(
-    `/design/assets/${encodeURIComponent(idOrSlug)}/versions`,
-    input,
-  );
+  return designPost<AssetDetail>(`/design/assets/${encodeURIComponent(idOrSlug)}/versions`, input);
 }
 
 export function createStudioSession(assetId: string) {
@@ -367,9 +410,7 @@ export function listStudioSessions(assetId: string) {
 }
 
 export function closeStudioSession(id: string) {
-  return designPost<StudioSession>(
-    `/design/studio/sessions/${encodeURIComponent(id)}/close`,
-  );
+  return designPost<StudioSession>(`/design/studio/sessions/${encodeURIComponent(id)}/close`);
 }
 
 export function listStudioSnapshots(id: string) {
@@ -389,9 +430,7 @@ export function getStudioSession(id: string) {
 }
 
 export function getStudioSessionPreview(id: string) {
-  return designGet<AssetPreview>(
-    `/design/studio/sessions/${encodeURIComponent(id)}/preview`,
-  );
+  return designGet<AssetPreview>(`/design/studio/sessions/${encodeURIComponent(id)}/preview`);
 }
 
 export interface StudioStreamHandlers {
@@ -504,40 +543,30 @@ export function retryStudioMessage(
 }
 
 export function applyStudioCandidate(id: string) {
-  return designPost<StudioApplyResult>(
-    `/design/studio/candidates/${encodeURIComponent(id)}/apply`,
-  );
+  return designPost<StudioApplyResult>(`/design/studio/candidates/${encodeURIComponent(id)}/apply`);
 }
 
 export function rejectStudioCandidate(id: string) {
-  return designPost<StudioSession>(
-    `/design/studio/candidates/${encodeURIComponent(id)}/reject`,
-  );
+  return designPost<StudioSession>(`/design/studio/candidates/${encodeURIComponent(id)}/reject`);
 }
 
 export function undoStudioSession(id: string) {
-  return designPost<StudioUndoResult>(
-    `/design/studio/sessions/${encodeURIComponent(id)}/undo`,
-  );
+  return designPost<StudioUndoResult>(`/design/studio/sessions/${encodeURIComponent(id)}/undo`);
 }
 
 export function discardStudioSession(id: string) {
-  return designPost<StudioUndoResult>(
-    `/design/studio/sessions/${encodeURIComponent(id)}/discard`,
-  );
+  return designPost<StudioUndoResult>(`/design/studio/sessions/${encodeURIComponent(id)}/discard`);
 }
 
 export function saveStudioSession(id: string, summary?: string, files?: AssetFile[]) {
-  return designPost<StudioSaveResult>(
-    `/design/studio/sessions/${encodeURIComponent(id)}/save`,
-    { summary, files },
-  );
+  return designPost<StudioSaveResult>(`/design/studio/sessions/${encodeURIComponent(id)}/save`, {
+    summary,
+    files,
+  });
 }
 
 export function captureAssetSnapshot(idOrSlug: string) {
-  return designPost<AssetDetail>(
-    `/design/assets/${encodeURIComponent(idOrSlug)}/snapshot`,
-  );
+  return designPost<AssetDetail>(`/design/assets/${encodeURIComponent(idOrSlug)}/snapshot`);
 }
 
 export function toggleAssetFavorite(id: string) {

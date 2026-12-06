@@ -8,10 +8,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { canonicalJson } from './design-content';
 import { DesignAgentService, type AssetPatch } from './design-agent.service';
 import { DesignAssetService, type AssetDetailDto, type AssetFileDto } from './design-asset.service';
-import {
-  PreviewCompileService,
-  type PreviewFile,
-} from './preview/preview-compiler.service';
+import { PreviewCompileService, type PreviewFile } from './preview/preview-compiler.service';
 
 /**
  * 历史越长，单次会话读取越慢（每条消息上限 2000 字符）。
@@ -778,11 +775,7 @@ export class DesignStudioService {
     });
   }
 
-  async saveSession(
-    sessionId: string,
-    summary = 'AI 对话保存',
-    files?: PreviewFile[],
-  ) {
+  async saveSession(sessionId: string, summary = 'AI 对话保存', files?: PreviewFile[]) {
     const raw = await this.loadRawSession(sessionId);
     const asset = await this.assets.get(raw.session.documentId!);
     if (asset.format !== 'package' || !asset.manifest) {
@@ -961,7 +954,7 @@ export class DesignStudioService {
     return [...map.values()].map((file) => ({
       path: file.path,
       content: file.content,
-      target: 'target' in file ? file.target ?? undefined : undefined,
+      target: 'target' in file ? (file.target ?? undefined) : undefined,
       type: 'type' in file ? file.type : undefined,
       language: 'language' in file ? file.language : undefined,
     }));

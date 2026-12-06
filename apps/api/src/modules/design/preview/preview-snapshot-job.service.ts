@@ -17,11 +17,7 @@ export interface SnapshotJobOptions {
 export class PreviewSnapshotJobService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async enqueue(
-    tx: Prisma.TransactionClient,
-    versionId: string,
-    options: SnapshotJobOptions = {},
-  ) {
+  async enqueue(tx: Prisma.TransactionClient, versionId: string, options: SnapshotJobOptions = {}) {
     const viewport = options.viewport ?? DEFAULT_VIEWPORT;
     const state = options.state ?? DEFAULT_STATE;
     const kind = options.kind ?? DEFAULT_KIND;

@@ -225,6 +225,9 @@ export class SafeUrlService {
   ): Dispatcher {
     const proxyUrl = this.resolveProxyUrl(targetHostname);
     if (proxyUrl) {
+      // 注意：undici 的 ProxyAgent 对“隧道建立后到目标站的 TLS 握手”只认
+      // requestTls.timeout（默认 10s），下面的 headersTimeout/bodyTimeout 管不到
+      // 这个阶段。握手异常慢的线路靠调用方的重试兜底，不要在这里无限拉长等待。
       return new ProxyAgent({
         uri: proxyUrl,
         headersTimeout: options?.headersTimeout ?? 10_000,

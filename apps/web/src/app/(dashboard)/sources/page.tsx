@@ -69,6 +69,22 @@ const AUTO_SYNC_INTERVAL_OPTIONS = [
   { value: '168', label: '每周' },
 ];
 
+/** 每次同步数量的预设。连接器默认值（GitHub 为 30）和 API 写入的其它值不在此列。 */
+const SYNC_LIMIT_PRESETS = ['10', '50', '100', '200'] as const;
+const SYNC_LIMIT_PRESET_VALUES = new Set<string>(SYNC_LIMIT_PRESETS);
+
+/** 同步页数的预设。非预设值需要单独补选项，否则下拉触发器不显示当前值。 */
+const SYNC_MAX_PAGES_PRESETS = [
+  { value: '1', label: '1 页' },
+  { value: '3', label: '3 页' },
+  { value: '5', label: '5 页' },
+  { value: '10', label: '10 页' },
+  { value: '20', label: '20 页' },
+] as const;
+const SYNC_MAX_PAGES_PRESET_VALUES = new Set<string>(
+  SYNC_MAX_PAGES_PRESETS.map((option) => option.value),
+);
+
 /** 格式化自动同步间隔显示（支持预设之外的任意小时数） */
 function autoSyncIntervalLabel(hours: number | null | undefined): string {
   if (!hours || hours < 1) return '关闭';
@@ -273,11 +289,9 @@ export default function SourcesPage() {
     setFormSourceType(source.sourceType);
     setFormBaseUrl(source.baseUrl ?? '');
     setFormEnabled(source.enabled);
-    // 历史默认 maxConcurrency=1 视为"未配置"（后端回退到内置默认 4），这里显示实际生效值；
-    // 超出 DTO 上限（10）的值也钳回合法区间，避免保存时触发后端 @Max(10) 校验失败
-    setFormMaxConcurrency(
-      source.maxConcurrency >= 2 ? String(Math.min(source.maxConcurrency, 10)) : '4',
-    );
+    // maxConcurrency 现在就是实际生效值（1 = 串行下载）；
+    // 超出 DTO 上限（10）的值钳回合法区间，避免保存时触发后端 @Max(10) 校验失败
+    setFormMaxConcurrency(String(Math.min(10, Math.max(1, source.maxConcurrency || 4))));
     setFormRateLimit(String(Math.min(1000, Math.max(1, source.rateLimitPerMinute || 30))));
     setFormDownloadInterval(
       String(Math.min(60000, Math.max(0, source.downloadIntervalMs ?? 1000))),
@@ -453,8 +467,8 @@ export default function SourcesPage() {
             ...(formAllowSnapshot ? ['archive_snapshot'] : []),
           ].join(','),
           requiresReview: metadataOnly,
-          // 与输入框 min=2/max=10 及后端 DTO 约束保持一致，避免 1 或超限值落库
-          maxConcurrency: Math.min(10, Math.max(2, parseInt(formMaxConcurrency) || 4)),
+          // 与输入框 min=1/max=10 及后端 DTO 约束保持一致，避免 0 或超限值落库
+          maxConcurrency: Math.min(10, Math.max(1, parseInt(formMaxConcurrency) || 4)),
           rateLimitPerMinute: Math.min(1000, Math.max(1, parseInt(formRateLimit) || 30)),
           downloadIntervalMs: Math.min(60000, Math.max(0, parseInt(formDownloadInterval) || 0)),
         }
@@ -1056,7 +1070,7 @@ export default function SourcesPage() {
                       type="number"
                       value={formMaxConcurrency}
                       onChange={(e) => setFormMaxConcurrency(e.target.value)}
-                      min={2}
+                      min={1}
                       max={10}
                       className="h-8 text-xs"
                     />
@@ -1156,10 +1170,15 @@ export default function SourcesPage() {
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="10">10</SelectItem>
-                        <SelectItem value="50">50</SelectItem>
-                        <SelectItem value="100">100</SelectItem>
-                        <SelectItem value="200">200</SelectItem>
+                        {SYNC_LIMIT_PRESETS.map((value) => (
+                          <SelectItem key={value} value={value}>
+                            {value}
+                          </SelectItem>
+                        ))}
+                        {/* 兼容非预设数量（如 GitHub 默认 30，或 API 直接写入的值） */}
+                        {formLimit && !SYNC_LIMIT_PRESET_VALUES.has(formLimit) && (
+                          <SelectItem value={formLimit}>{formLimit}</SelectItem>
+                        )}
                       </SelectContent>
                     </Select>
                   </div>
@@ -1170,11 +1189,15 @@ export default function SourcesPage() {
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="1">1 页</SelectItem>
-                        <SelectItem value="3">3 页</SelectItem>
-                        <SelectItem value="5">5 页</SelectItem>
-                        <SelectItem value="10">10 页</SelectItem>
-                        <SelectItem value="20">20 页</SelectItem>
+                        {SYNC_MAX_PAGES_PRESETS.map((option) => (
+                          <SelectItem key={option.value} value={option.value}>
+                            {option.label}
+                          </SelectItem>
+                        ))}
+                        {/* 兼容非预设页数，避免当前值不在候选项时触发器空白 */}
+                        {formMaxPages && !SYNC_MAX_PAGES_PRESET_VALUES.has(formMaxPages) && (
+                          <SelectItem value={formMaxPages}>{formMaxPages} 页</SelectItem>
+                        )}
                       </SelectContent>
                     </Select>
                   </div>

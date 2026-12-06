@@ -25,6 +25,11 @@ interface DataTableProps<T> {
   onRowClick?: (item: T) => void;
   selectedIds?: Set<string>;
   onSelectionChange?: (ids: Set<string>) => void;
+  /**
+   * 行复选框的可访问名称。选择列没有可见文字，不传的话读屏只会听到「复选框」。
+   * 名称在表格内算成字符串再传给行，避免把函数引用传进行级 memo。
+   */
+  getSelectionLabel?: (item: T) => string;
   rowActions?: (item: T) => React.ReactNode;
 }
 
@@ -36,6 +41,8 @@ interface TableRowProps<T> {
   showSelection: boolean;
   onRowClick?: (item: T) => void;
   onToggle?: (id: string) => void;
+  /** 已算好的行复选框名称；用字符串而不是函数，行级 memo 才不会被引用变化击穿 */
+  selectionLabel?: string;
   rowActions?: (item: T) => React.ReactNode;
 }
 
@@ -51,6 +58,7 @@ function TableRowInner<T>({
   showSelection,
   onRowClick,
   onToggle,
+  selectionLabel,
   rowActions,
 }: TableRowProps<T>) {
   return (
@@ -68,6 +76,7 @@ function TableRowInner<T>({
             type="checkbox"
             checked={selected}
             onChange={() => onToggle?.(id)}
+            aria-label={selectionLabel ?? '选择此项'}
             className="h-4 w-4 rounded border-gray-300"
           />
         </td>
@@ -100,6 +109,7 @@ function DataTableComponent<T>({
   onRowClick,
   selectedIds,
   onSelectionChange,
+  getSelectionLabel,
   rowActions,
 }: DataTableProps<T>) {
   // 用 ref 读最新集合，让 toggleOne 引用保持稳定，行级 memo 才不会被闭包击穿。
@@ -148,6 +158,7 @@ function DataTableComponent<T>({
                   type="checkbox"
                   checked={allSelected ?? false}
                   onChange={toggleAll}
+                  aria-label="全选当前页"
                   className="h-4 w-4 rounded border-gray-300"
                 />
               </th>
@@ -181,6 +192,9 @@ function DataTableComponent<T>({
                 showSelection={showSelection}
                 onRowClick={onRowClick}
                 onToggle={showSelection ? toggleOne : undefined}
+                selectionLabel={
+                  showSelection ? (getSelectionLabel?.(item) ?? '选择此项') : undefined
+                }
                 rowActions={rowActions}
               />
             );

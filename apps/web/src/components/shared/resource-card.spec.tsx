@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { AcquisitionMode, ProcessingStatus, ResourceType } from '@aurum/shared-types';
 import type { ResourceListItem } from '@/lib/types';
 import { ResourceCard } from './resource-card';
@@ -391,6 +391,44 @@ describe('ResourceCard 收藏标记', () => {
   });
 });
 
+describe('ResourceCard 选择复选框', () => {
+  it('复选框的可访问名称包含资源标题', () => {
+    render(<ResourceCard resource={makeResource()} onToggleId={() => {}} />);
+    expect(screen.getByRole('checkbox', { name: '选择资源 示例图片' })).toBeInTheDocument();
+  });
+
+  it('标题为空时用原始文件名作为复选框名称', () => {
+    render(
+      <ResourceCard
+        resource={makeResource({ title: '', originalFilename: 'fallback.png' })}
+        onToggleId={() => {}}
+      />,
+    );
+    expect(screen.getByRole('checkbox', { name: '选择资源 fallback.png' })).toBeInTheDocument();
+  });
+
+  it('勾选仍只切换当前资源，选中状态跟着 selected 走', () => {
+    const onToggleId = vi.fn();
+    const { rerender } = render(
+      <ResourceCard resource={makeResource()} selected={false} onToggleId={onToggleId} />,
+    );
+    const checkbox = screen.getByRole('checkbox', { name: '选择资源 示例图片' });
+    expect(checkbox).not.toBeChecked();
+
+    fireEvent.click(checkbox);
+    expect(onToggleId).toHaveBeenCalledTimes(1);
+    expect(onToggleId).toHaveBeenCalledWith('res-1');
+
+    rerender(<ResourceCard resource={makeResource()} selected onToggleId={onToggleId} />);
+    expect(screen.getByRole('checkbox', { name: '选择资源 示例图片' })).toBeChecked();
+  });
+
+  it('未开启选择时不渲染复选框', () => {
+    render(<ResourceCard resource={makeResource()} />);
+    expect(screen.queryByRole('checkbox')).toBeNull();
+  });
+});
+
 describe('ResourceCard 用于设计', () => {
   it('图片卡片提供设计入口并指向一句话生成页', () => {
     const { container } = render(<ResourceCard resource={makeResource()} />);
@@ -416,5 +454,40 @@ describe('ResourceCard 用于设计', () => {
       />,
     );
     expect(container.querySelector('a[title="用于设计"]')).toBeNull();
+  });
+});
+
+describe('ResourceCard 重复标记', () => {
+  it('重复资源显示「重复」角标并链接到原资源', () => {
+    const { container } = render(
+      <ResourceCard resource={makeResource({ duplicateOfId: 'res-origin' })} />,
+    );
+    const link = container.querySelector('a[title="与另一条资源内容重复，点击查看原资源"]');
+    expect(link).not.toBeNull();
+    expect(link?.getAttribute('href')).toBe('/resources/res-origin');
+  });
+
+  it('重复角标保留当前筛选上下文，原资源详情页不会退回默认视图', () => {
+    const { container } = render(
+      <ResourceCard
+        resource={makeResource({ duplicateOfId: 'res-origin' })}
+        contextQuery="duplicate=true&scope=all"
+      />,
+    );
+    const link = container.querySelector('a[title="与另一条资源内容重复，点击查看原资源"]');
+    expect(link?.getAttribute('href')).toBe('/resources/res-origin?duplicate=true&scope=all');
+  });
+
+  it('非重复资源不显示重复角标', () => {
+    const { container } = render(<ResourceCard resource={makeResource()} />);
+    expect(container.querySelector('a[title="与另一条资源内容重复，点击查看原资源"]')).toBeNull();
+  });
+
+  it('批量编辑模式下重复角标不渲染为链接，避免误跳转', () => {
+    const { container } = render(
+      <ResourceCard resource={makeResource({ duplicateOfId: 'res-origin' })} selectMode />,
+    );
+    expect(container.querySelector('a[title="与另一条资源内容重复，点击查看原资源"]')).toBeNull();
+    expect(screen.getByTitle('与另一条资源内容重复')).not.toBeNull();
   });
 });

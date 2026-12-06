@@ -65,11 +65,137 @@ function makeSaveHarness(head: unknown) {
 }
 
 describe('DesignAssetService', () => {
+  it('reads cover status for the given ids without loading version content', async () => {
+    const { prisma, service } = makeService();
+    prisma.designDocument.findMany.mockResolvedValue([
+      {
+        id: 'doc-1',
+        currentPublishedVersion: {
+          previewSnapshots: [{ id: 'snap-1' }],
+          previewSnapshotJobs: [{ status: 'succeeded', error: null }],
+        },
+      },
+      {
+        id: 'doc-2',
+        currentPublishedVersion: {
+          previewSnapshots: [],
+          previewSnapshotJobs: [{ status: 'running', error: 'still going' }],
+        },
+      },
+    ]);
+
+    const result = await service.coverStatuses(' doc-1 ,doc-2,doc-1,');
+
+    expect(prisma.designDocument.findMany).toHaveBeenCalledWith({
+      where: { id: { in: ['doc-1', 'doc-2'] } },
+      select: {
+        id: true,
+        currentPublishedVersion: {
+          select: {
+            previewSnapshots: {
+              where: { viewport: 'desktop', state: 'default', kind: 'full' },
+              select: { id: true },
+              take: 1,
+            },
+            previewSnapshotJobs: {
+              orderBy: { createdAt: 'desc' },
+              take: 1,
+              select: { status: true, error: true },
+            },
+          },
+        },
+        versions: {
+          orderBy: { versionNumber: 'desc' },
+          take: 1,
+          select: {
+            previewSnapshots: {
+              where: { viewport: 'desktop', state: 'default', kind: 'full' },
+              select: { id: true },
+              take: 1,
+            },
+            previewSnapshotJobs: {
+              orderBy: { createdAt: 'desc' },
+              take: 1,
+              select: { status: true, error: true },
+            },
+          },
+        },
+      },
+    });
+    expect(result.items).toEqual([
+      { id: 'doc-1', hasCover: true, coverStatus: 'succeeded', coverError: null },
+      { id: 'doc-2', hasCover: false, coverStatus: 'running', coverError: 'still going' },
+    ]);
+  });
+
+  it('never-published documents fall back to their latest version for cover status', async () => {
+    const { prisma, service } = makeService();
+    prisma.designDocument.findMany.mockResolvedValue([
+      {
+        id: 'doc-draft',
+        currentPublishedVersion: null,
+        versions: [
+          {
+            previewSnapshots: [{ id: 'snap-draft' }],
+            previewSnapshotJobs: [{ status: 'succeeded', error: null }],
+          },
+        ],
+      },
+    ]);
+
+    const result = await service.coverStatuses('doc-draft');
+
+    expect(result.items).toEqual([
+      { id: 'doc-draft', hasCover: true, coverStatus: 'succeeded', coverError: null },
+    ]);
+  });
+
+  it('动效筛选同时匹配 animation 与微交互组件', async () => {
+    const { prisma, service } = makeService();
+    prisma.designDocument.findMany.mockResolvedValue([]);
+
+    await service.list({ animated: 'true', limit: '24' });
+
+    expect(prisma.designDocument.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          AND: [
+            { OR: [{ kind: 'animation' }, { kind: 'component', subtype: 'micro-interaction' }] },
+          ],
+        }),
+      }),
+    );
+  });
+
+  it('still reads cover ids when qs turns a long repeated query into an object', async () => {
+    const { prisma, service } = makeService();
+    prisma.designDocument.findMany.mockResolvedValue([]);
+    const ids = Object.fromEntries(
+      Array.from({ length: 21 }, (_, index) => [String(index), `doc-${index}`]),
+    );
+
+    await service.coverStatuses(ids);
+
+    expect(prisma.designDocument.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: { in: Array.from({ length: 21 }, (_, index) => `doc-${index}`) } },
+      }),
+    );
+  });
+
+  it('rejects a cover status query larger than 100 ids', async () => {
+    const { prisma, service } = makeService();
+    await expect(
+      service.coverStatuses(Array.from({ length: 101 }, (_, index) => `doc-${index}`)),
+    ).rejects.toThrow('一次最多查询 100 个封面状态');
+    expect(prisma.designDocument.findMany).not.toHaveBeenCalled();
+  });
+
   it('rejects a create request without manifest or files', async () => {
     const { service } = makeService();
-    await expect(
-      service.create({ manifest: undefined as never, files: [] }),
-    ).rejects.toThrow(/必须包含 manifest 和 files/);
+    await expect(service.create({ manifest: undefined as never, files: [] })).rejects.toThrow(
+      /必须包含 manifest 和 files/,
+    );
   });
 
   it('diffs two versions by file path', async () => {
@@ -151,5 +277,173 @@ describe('DesignAssetService', () => {
         expectedBaseVersionId: 'v1',
       }),
     ).rejects.toThrow('正式版本已发生变化');
+  });
+
+  it('有 motion 声明的组件在列表里标记为可播放动效', () => {
+    const { service } = makeService();
+    const toSummary = service as unknown as {
+      toSummary: (document: unknown) => { animated: boolean };
+    };
+    const makeDocument = (kind: string, content: Record<string, unknown>) => ({
+      id: 'doc-1',
+      slug: 'doc-1',
+      name: 'Doc',
+      kind,
+      subtype: null,
+      description: null,
+      format: 'package',
+      status: 'published',
+      favorite: false,
+      updatedAt: new Date(),
+      tags: [],
+      currentPublishedVersion: {
+        id: 'v1',
+        versionNumber: 1,
+        publishedAt: null,
+        content: JSON.stringify({
+          schemaVersion: 'aurum.asset.v1',
+          slug: 'doc-1',
+          name: 'Doc',
+          kind,
+          preview: { entry: 'index.tsx' },
+          files: [{ path: 'index.tsx' }],
+          ...content,
+        }),
+        previewSnapshots: [],
+        previewSnapshotJobs: [],
+      },
+    });
+
+    expect(toSummary.toSummary(makeDocument('animation', {})).animated).toBe(true);
+    expect(
+      toSummary.toSummary(makeDocument('component', { motion: { trigger: 'continuous' } }))
+        .animated,
+    ).toBe(true);
+    expect(toSummary.toSummary(makeDocument('component', {})).animated).toBe(false);
+  });
+
+  it('同版本的预览只编译一次，版本变化后重新编译', async () => {
+    const { service, preview } = makeService();
+    const get = vi.spyOn(service, 'get');
+    const previewResult = {
+      html: '<!doctype html><html></html>',
+      css: '',
+      js: '',
+      classes: [],
+      contentHash: 'hash',
+      cssBytes: 0,
+      jsBytes: 0,
+    };
+    preview.compile.mockResolvedValue(previewResult);
+    const asset = {
+      id: 'doc-1',
+      kind: 'component',
+      format: 'package',
+      manifest: {
+        schemaVersion: 'aurum.asset.v1',
+        slug: 'doc-1',
+        name: 'Doc',
+        kind: 'component',
+        preview: { entry: 'index.tsx' },
+        files: [{ path: 'index.tsx' }],
+      },
+      files: [],
+      content: null,
+      version: { id: 'v1', contentHash: 'hash' },
+    };
+    get.mockResolvedValue(asset as never);
+
+    expect(await service.previewAsset('doc-1')).toEqual(previewResult);
+    expect(await service.previewAsset('doc-1')).toEqual(previewResult);
+    expect(preview.compile).toHaveBeenCalledTimes(1);
+
+    get.mockResolvedValue({
+      ...asset,
+      version: { id: 'v2', contentHash: 'hash-2' },
+    } as never);
+    await service.previewAsset('doc-1');
+    expect(preview.compile).toHaveBeenCalledTimes(2);
+
+    get.mockResolvedValue({
+      ...asset,
+      version: { id: 'v3', contentHash: 'hash-3' },
+    } as never);
+    await Promise.all([service.previewAsset('doc-1'), service.previewAsset('doc-1')]);
+    expect(preview.compile).toHaveBeenCalledTimes(3);
+  });
+
+  it('编译失败会清掉 in-flight，同一版本仍可重试', async () => {
+    const { service, preview } = makeService();
+    const asset = {
+      id: 'doc-2',
+      kind: 'component',
+      format: 'package',
+      manifest: {
+        schemaVersion: 'aurum.asset.v1',
+        slug: 'doc-2',
+        name: 'Doc 2',
+        kind: 'component',
+        preview: { entry: 'index.tsx' },
+        files: [{ path: 'index.tsx' }],
+      },
+      files: [],
+      content: null,
+      version: { id: 'v1', contentHash: 'hash' },
+    };
+    vi.spyOn(service, 'get').mockResolvedValue(asset as never);
+    const previewResult = {
+      html: '<!doctype html><html></html>',
+      css: '',
+      js: '',
+      classes: [],
+      contentHash: 'hash',
+      cssBytes: 0,
+      jsBytes: 0,
+    };
+    preview.compile.mockRejectedValueOnce(new Error('boom')).mockResolvedValueOnce(previewResult);
+
+    await expect(service.previewAsset('doc-2')).rejects.toThrow('boom');
+    expect(await service.previewAsset('doc-2')).toEqual(previewResult);
+    expect(preview.compile).toHaveBeenCalledTimes(2);
+  });
+
+  it('缓存命中只用轻量版本查询，不再拉整份详情', async () => {
+    const { service, preview, prisma } = makeService();
+    prisma.designDocument.findFirst.mockResolvedValue({
+      id: 'doc-head',
+      currentPublishedVersionId: 'v-head',
+      versions: [{ id: 'v-head' }],
+    });
+    const get = vi.spyOn(service, 'get').mockResolvedValue({
+      id: 'doc-head',
+      kind: 'component',
+      format: 'package',
+      manifest: {
+        schemaVersion: 'aurum.asset.v1',
+        slug: 'doc-head',
+        name: 'Doc Head',
+        kind: 'component',
+        preview: { entry: 'index.tsx' },
+        files: [{ path: 'index.tsx' }],
+      },
+      files: [],
+      content: null,
+      version: { id: 'v-head', contentHash: 'hash' },
+    } as never);
+    preview.compile.mockResolvedValue({
+      html: '<!doctype html><html></html>',
+      css: '',
+      js: '',
+      classes: [],
+      contentHash: 'hash',
+      cssBytes: 0,
+      jsBytes: 0,
+    });
+
+    await service.previewAsset('doc-head');
+    await service.previewAsset('doc-head');
+
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(preview.compile).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-merge-drops",
+  "name": "微交互 · 水滴融合",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Merge Drops（水滴融合）：两个圆在相距 1.4 倍半径时开始互相吸引，接触瞬间用滤镜合成一个整体，分离时再拉出细颈。关键是「吸引先于接触」：直接撞上去就没有张力。",
+  "whenToUse": "需要「两个圆在相距 1.4 倍半径时开始互相吸引，接触瞬间用滤镜合成一个整体，分离时再拉出…」这类反馈时；触发方式为 continuous，时长 1500ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Merge Drops",
+    "水滴",
+    "融合",
+    "表面张力"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/merge-drops.tsx",
+      "target": "components/moments/merge-drops.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/merge-drops.css",
+      "target": "components/moments/merge-drops.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "水滴融合",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "1500ms",
+    "easing": "cubic-bezier(0.45,0,0.55,1)",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "两个圆在相距 1.4 倍半径时开始互相吸引，接触瞬间用滤镜合成一个整体，分离时再拉出细颈。关键是「吸引先于接触」：直接撞上去就没有张力。",
+    "usage": "用于水滴融合这类微反馈；1500ms / cubic-bezier(0.45,0,0.55,1)",
+    "examples": [
+      "<MergeDrops />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

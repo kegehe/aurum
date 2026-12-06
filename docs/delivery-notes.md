@@ -14,7 +14,7 @@
   - **有意采用轻量实现**：只用 `SafeUrlService.fetchHtml`（DNS-pinning、逐跳重定向校验、2 MB 上限、必须返回 text/html），不引入无头浏览器。因此快照是服务端返回的骨架 HTML，**不含 JavaScript 渲染结果、子资源与懒加载内容**；需要渲染态存档时再按实施方案 P7/M5 评估 Playwright（限定网络、配额、超时、独立临时目录）。
   - 快照一律以 `attachment` 分发并带 `nosniff`；`/preview` 对 HTML/XHTML/XML 也降级为附件，避免不可信页面在本站源上执行脚本。
 - 样式实验室（AI 视觉样式分析 + 本地降级）与页面内 AI 配置管理。
-- AI 设计运营台（design 模块：文档/版本/候选/ChangeSet 原子发布/受控渲染）。
+- AI 设计运营台（design 模块：文档/版本/候选/受控渲染；原审核台与 ChangeSet 已下线）。
   - 本轮补齐：组件声明契约（`aurum.component.v2`，CSS 属性白名单 + token 别名）、
     新资产类型 `animation`（`aurum.animation.v1`，含 reducedMotion 必填）、
     真实效果渲染（组件渲真实元素与多状态并排、动画渲一页内胶片帧）、
@@ -25,11 +25,16 @@
     导致 render_validate 必然失败、候选永远无法进入 validated、**运营台一条都发布
     不出去**。测试没发现是因为渲染器 spec 自己伪造了 `generateKey`；现已改为委托
     真实实现并补了 role 注册表的全量断言。
-  - 新增 `DELETE /design/candidates/:id`：人工候选原先只占名额、永不释放，加上没有
-    删除入口，同一草稿连续 3 次失败即永久锁死。删除会一并回收预览产物。
+  - 曾新增 `DELETE /design/candidates/:id` 解决人工候选名额锁死；该接口与人工候选管理
+    已随审核台一起下线，候选现在只由一键发布内部创建。
+  - 审核台下线后，向导页保留**最近一次发布任务**的本地记录（24 小时）：轮询超时或
+    离开页面再回来，仍能看到后台渲染失败原因；渲染失败和被标记为
+    `DESIGN_PUBLISH_TRANSIENT` 的瞬时发布失败可直接在提示条重试（门禁失败和
+    内容/版本状态失败不提供重试），成功后自动收起。原 `/design-library/review`
+    旧链接 307 跳到 `/library`。
   - **本轮补齐（面向外行的对话式创建）**：
     - **创建向导**（`/design-library/advanced`）：选配色 → 挑现成效果或描述一句 → 在实时预览里
-      微调 → 一键发布；专业审核界面在 `/design-library/review`，三处入口互相链接。
+      微调 → 一键发布；原专业审核界面已下线，两个入口互相链接。
     - **一句话生成**（`/design-library`，`POST /design/compose/auto`）：入口只留一个输入框。
       类别不再由用户选择——三份基底（配色 / 组件 / 动效）一起交给模型，由它判断意图、
       决定类别并顺带给资产命名；发布仍走同一套 `compose/publish` 门禁。原向导保留在
@@ -92,17 +97,22 @@ pnpm dev
 - Web: `http://localhost:3001`
 - API: `http://localhost:3000/api`
 - Health: `http://localhost:3000/api/health`
+- 渲染服务: `http://127.0.0.1:3002`（健康检查 `/health`）
 
-默认单进程即可跑完全部工作（API 进程内轮询并执行处理任务）。要把处理任务放到独立进程：
+API 只有根目录 `.env.example` 这一份环境示例（复制为 `apps/api/.env`）。其中的 `DESIGN_RENDERER_URL` 指向上面的渲染服务，预览编译、资产截图和候选夹具截图会转发过去。旧的 `.env` 没写这一项时，`pnpm dev` 会补上 `http://127.0.0.1:3002`。地址已写上但渲染服务没启动时，这些请求失败，不会退回本进程。
+
+默认 `pnpm dev` 会连渲染服务一起启动。只拆 API 与 Worker 时，还要单独启动渲染服务：
 
 ```bash
 # 终端 1：API 只入队，不执行处理任务
 EXECUTION_ENABLED=false pnpm dev:api
 # 终端 2：Worker（自动关掉摄入调度，只跑处理任务）
 pnpm dev:worker
+# 终端 3：预览编译与资产截图
+pnpm dev:renderer
 ```
 
-两进程共享同一个 SQLite 库文件，因此 PrismaService 启动时会开 `journal_mode=WAL` 与
+API 与 Worker 共享同一个 SQLite 库文件（渲染服务不访问数据库），因此 PrismaService 启动时会开 `journal_mode=WAL` 与
 `busy_timeout=5000`；`STORAGE_ROOT` 与 `.env` 按 `apps/api` 目录解析，Worker 也必须以该目录
 为工作目录启动（`@aurum/worker` 的 start 脚本已如此处理）。摄入调度（来源同步、下载）默认
 仍留在 API 进程：其单飞标志与租约心跳只在单进程内成立，两进程同时轮询会打破该假设。
@@ -218,7 +228,7 @@ pnpm build:web
   style-lab 渲染出"NaN 栏栅格"。归一化只兜底非法值，合法值一律原样保留（有测试守着）。
   还有一类不是类型错、而是**内容错**：模型会把说明文字写进 CSS 值字段。真实调用实测
   `radius: '矩形 0px 硬角，圆为完美正圆，无任何中间圆角规格'`、`shadow: '无投影、无内外
-  阴影，纯平涂矢量块面'`，它们会被原样写进 `--radius` / `--shadow`，浏览器整条丢弃
+阴影，纯平涂矢量块面'`，它们会被原样写进 `--radius` / `--shadow`，浏览器整条丢弃
   （用 `CSS.supports('border-radius' | 'box-shadow', …)` 在 Chromium 实测均为 false），
   导出的 token 看着成功、实际少了这两项。所以 `radius` 只接受 1–4 个 CSS 长度
   （`normalizeRadius`）、`shadow` 只接受 `none` 或含至少一个 CSS 长度的值
@@ -256,10 +266,10 @@ pnpm build:web
 - `next lint` 已被 Next.js 标记为 deprecated，Next 16 会移除。
 - Web lint/build 提示未检测到 Next ESLint plugin。
 - 创建向导发布出来的资产会留下**两个内容相同的版本**：v1 由 `createDocument` 发布，
-  v2 由自动发布流程在渲染记录落盘之后发布。副作用是审核台里这类资产的"视觉 Diff"
-  恒为 0 像素（差异是相对内容相同的 v1 算的）。要消掉得给 `createDocument` 加
-  "建而不发布"选项并放宽 `createDraft` 对基准版本的要求，会改动两个被广泛使用的方法，
-  本轮刻意先接受这个瑕疵。
+  v2 由自动发布流程在渲染记录落盘之后发布。副作用是版本历史里会有两条内容相同的版本，
+  资产库的版本 Diff 恒为 0 像素（差异是相对内容相同的 v1 算的）。要消掉得给
+  `createDocument` 加"建而不发布"选项并放宽 `createDraft` 对基准版本的要求，会改动
+  两个被广泛使用的方法，本轮刻意先接受这个瑕疵。
 - 向导里的实时预览是**非权威视图**：iframe 注入由服务端从结构化内容派生出来的 CSS 与
   HTML 骨架，用于拖控件时的即时反馈。权威预览仍由受控渲染器产出（三视口 PNG + 像素 diff）。
   iframe 只是隔离手段，避免预览碰到运营台自身的 DOM，**不是发布安全边界**（方案 §8）。

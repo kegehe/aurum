@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-radial-menu",
+  "name": "微交互 · 环形菜单",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Radial Menu（环形菜单）：中心白圆里的 + 转 45° 成 ×，四颗 36px 卫星沿上弧弹出：左右两颗在水平线上，上下两颗抬到 43px 高，横向半径 56px。卫星是浅灰底白图标，排成扇形而不是十字，才不会读成「方向键」。",
+  "whenToUse": "需要「中心白圆里的 + 转 45° 成 ×，四颗 36px 卫星沿上弧弹出：左右两颗在水平…」这类反馈时；触发方式为 continuous，时长 800ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Radial Menu",
+    "菜单",
+    "环形",
+    "展开"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/radial-menu.tsx",
+      "target": "components/moments/radial-menu.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/radial-menu.css",
+      "target": "components/moments/radial-menu.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "环形菜单",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "800ms",
+    "easing": "cubic-bezier(0.34,1.4,0.64,1)",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "中心白圆里的 + 转 45° 成 ×，四颗 36px 卫星沿上弧弹出：左右两颗在水平线上，上下两颗抬到 43px 高，横向半径 56px。卫星是浅灰底白图标，排成扇形而不是十字，才不会读成「方向键」。",
+    "usage": "用于环形菜单这类微反馈；800ms / cubic-bezier(0.34,1.4,0.64,1)",
+    "examples": [
+      "<RadialMenu />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

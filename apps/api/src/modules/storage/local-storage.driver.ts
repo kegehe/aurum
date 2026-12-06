@@ -154,8 +154,12 @@ export class LocalStorageDriver implements IStorageService {
     try {
       await fs.access(filePath);
       return true;
-    } catch {
-      return false;
+    } catch (error) {
+      // 只有“确实不存在”才回答 false。权限/IO 错误必须抛出：调用方（渲染器的
+      // 失败回滚）靠这个结果判断文件是不是本次新建的，把“读不到”当成“没有”
+      // 会删掉可能仍被引用的文件。
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw error;
     }
   }
 

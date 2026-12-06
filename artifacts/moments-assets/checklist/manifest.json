@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-checklist",
+  "name": "微交互 · 清单勾选",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Checklist（清单勾选）：勾选时方框先填白、对勾用 stroke-dashoffset 画出来，划线的宽度从 0 长到 100%，整行文字降到 55% 灰。三个动作错开 120ms，读起来才是一个动作。",
+  "whenToUse": "需要「勾选时方框先填白、对勾用 stroke-dashoffset 画出来，划线的宽度从 …」这类反馈时；触发方式为 continuous，时长 1800ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Checklist",
+    "勾选",
+    "划线",
+    "清单"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/checklist.tsx",
+      "target": "components/moments/checklist.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/checklist.css",
+      "target": "components/moments/checklist.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "清单勾选",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "continuous",
+    "duration": "1800ms",
+    "easing": "cubic-bezier(0.22,1,0.36,1)",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "勾选时方框先填白、对勾用 stroke-dashoffset 画出来，划线的宽度从 0 长到 100%，整行文字降到 55% 灰。三个动作错开 120ms，读起来才是一个动作。",
+    "usage": "用于清单勾选这类微反馈；1800ms / cubic-bezier(0.22,1,0.36,1)",
+    "examples": [
+      "<Checklist />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}

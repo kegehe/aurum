@@ -1,0 +1,2228 @@
+/* UI Moments — 36 个微交互的样式源。
+ *
+ * 每个交互是一个 `#region moment:<id>` 块，scripts/import-ui-moments.mjs 按块切分，
+ * 生成独立的资产包 CSS。因此**块内不要引用块外的类名**（base 除外，base 会被复制进每个包）。
+ */
+
+/* #region base */
+.mo {
+  --mo-ink: #f2f2f2;
+  --mo-soft: #d6d6d6;
+  --mo-dim: #8a8a8a;
+  --mo-track: #2a2a2a;
+  --mo-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --mo-out: cubic-bezier(0.22, 1, 0.36, 1);
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  color: var(--mo-ink);
+  font:
+    500 11px/1 ui-sans-serif,
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.mo *,
+.mo *::before,
+.mo *::after {
+  box-sizing: border-box;
+}
+/* 组件内联的 <defs> 容器（goo filter、clipPath）：占零尺寸，不参与布局 */
+.mo-defs {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mo *,
+  .mo *::before,
+  .mo *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}
+/* #endregion */
+
+/* #region moment:bars-fade */
+.mo--bars {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.mo--bars i {
+  display: block;
+  width: 21px;
+  height: 49px;
+  border-radius: 4px;
+  background: linear-gradient(180deg, #ededed, #b0b0b0);
+  animation: moBarFade 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+.mo--bars i:nth-child(2) {
+  animation-delay: 0.12s;
+}
+.mo--bars i:nth-child(3) {
+  animation-delay: 0.24s;
+}
+@keyframes moBarFade {
+  0%,
+  100% {
+    opacity: 0.22;
+    transform: scaleY(0.84);
+  }
+  45% {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+/* #endregion */
+
+/* #region moment:bloom-toggle */
+/* 参考里花瓣是「紧贴成一圈锯齿」而不是散开的花：瓣宽 20 而半径只有 22，
+ * 相邻瓣的弧距 ≈ 半径，所以会互相咬住，中心留出约 24px 的暗核。 */
+.mo--bloom {
+  position: relative;
+  width: 80px;
+  height: 80px;
+}
+.mo--bloom i {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 32px;
+  height: 26px;
+  margin: -13px 0 0 -16px;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #e2e2e2, #8d8d8d);
+  transform-origin: 50% 50%;
+  animation: moBloom 1.6s var(--mo-spring) infinite;
+}
+.mo--bloom i:nth-child(1) {
+  --mo-a: 0deg;
+  animation-delay: 0s;
+}
+.mo--bloom i:nth-child(2) {
+  --mo-a: 60deg;
+  animation-delay: 0.06s;
+}
+.mo--bloom i:nth-child(3) {
+  --mo-a: 120deg;
+  animation-delay: 0.12s;
+}
+.mo--bloom i:nth-child(4) {
+  --mo-a: 180deg;
+  animation-delay: 0.18s;
+}
+.mo--bloom i:nth-child(5) {
+  --mo-a: 240deg;
+  animation-delay: 0.24s;
+}
+.mo--bloom i:nth-child(6) {
+  --mo-a: 300deg;
+  animation-delay: 0.3s;
+}
+.mo--bloom b {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 36px;
+  height: 36px;
+  margin: -18px 0 0 -18px;
+  border-radius: 50%;
+  background: #141414;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+@keyframes moBloom {
+  0% {
+    transform: rotate(var(--mo-a)) translateY(-26px) scale(0.9);
+    opacity: 0.8;
+  }
+  45% {
+    transform: rotate(var(--mo-a)) translateY(-28px) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: rotate(var(--mo-a)) translateY(-26px) scale(0.9);
+    opacity: 0.8;
+  }
+}
+/* #endregion */
+
+/* #region moment:snap-grid */
+/* 参考的格子是 35×34 近方形、间距 5，外面还有一块更亮的圆角底板（页码印在底板上） */
+.mo--snap {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, 35px);
+  grid-template-rows: repeat(3, 34px);
+  gap: 5px;
+}
+.mo--snap::before {
+  content: '';
+  position: absolute;
+  inset: -5px;
+  border-radius: 19px;
+  background: #212121;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+}
+.mo--snap u {
+  position: relative;
+  border: 1px dashed rgba(255, 255, 255, 0.2);
+  border-radius: 11px;
+}
+.mo--snap b {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 35px;
+  height: 34px;
+  border-radius: 11px;
+  background: var(--mo-ink);
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.5);
+  transition: transform 0.55s var(--mo-spring);
+}
+/* #endregion */
+
+/* #region moment:card-fan */
+.mo--fan {
+  position: relative;
+  width: 150px;
+  height: 88px;
+}
+.mo--fan i {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 34px;
+  height: 52px;
+  margin: -26px 0 0 -17px;
+  border-radius: 6px;
+  background: linear-gradient(160deg, #e6e6e6, #9a9a9a);
+  box-shadow: 0 6px 12px rgba(0, 0, 0, 0.45);
+  transition:
+    transform 0.6s var(--mo-spring),
+    opacity 0.3s ease;
+  transform: translate(var(--mo-x, 0), var(--mo-y, 0)) rotate(var(--mo-r, 0deg));
+}
+/* 参考里的卡片是有内容的：上面一块图、下面三行字 */
+.mo--fan i::before {
+  content: '';
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  top: 6px;
+  height: 24px;
+  border-radius: 3px;
+  background: #2f2f2f;
+}
+.mo--fan i::after {
+  content: '';
+  position: absolute;
+  left: 6px;
+  right: 12px;
+  bottom: 8px;
+  height: 17px;
+  background: repeating-linear-gradient(
+    180deg,
+    rgba(60, 60, 60, 0.72) 0 3px,
+    transparent 3px 7px
+  );
+}
+/* 参考里的扇形是按景深逐张变亮的 */
+.mo--fan i:nth-child(1) {
+  filter: brightness(0.44);
+}
+.mo--fan i:nth-child(2) {
+  filter: brightness(0.58);
+}
+.mo--fan i:nth-child(3) {
+  filter: brightness(0.72);
+}
+.mo--fan i:nth-child(4) {
+  filter: brightness(0.86);
+}
+.mo--fan[data-open='true'] i:nth-child(1) {
+  --mo-x: -54px;
+  --mo-y: 11px;
+  --mo-r: -13deg;
+}
+.mo--fan[data-open='true'] i:nth-child(2) {
+  --mo-x: -27px;
+  --mo-y: 3px;
+  --mo-r: -6.5deg;
+}
+.mo--fan[data-open='true'] i:nth-child(3) {
+  --mo-x: 0px;
+  --mo-y: 0px;
+  --mo-r: 0deg;
+}
+.mo--fan[data-open='true'] i:nth-child(4) {
+  --mo-x: 27px;
+  --mo-y: 3px;
+  --mo-r: 6.5deg;
+}
+.mo--fan[data-open='true'] i:nth-child(5) {
+  --mo-x: 54px;
+  --mo-y: 11px;
+  --mo-r: 13deg;
+}
+.mo--fan i:nth-child(1) {
+  --mo-x: 0px;
+  --mo-y: 0px;
+  --mo-r: -3deg;
+}
+.mo--fan i:nth-child(2) {
+  --mo-x: 1px;
+  --mo-y: -1px;
+  --mo-r: -1.5deg;
+}
+.mo--fan i:nth-child(4) {
+  --mo-x: -1px;
+  --mo-y: -1px;
+  --mo-r: 1.5deg;
+}
+.mo--fan i:nth-child(5) {
+  --mo-x: 0px;
+  --mo-y: 0px;
+  --mo-r: 3deg;
+}
+/* #endregion */
+
+/* #region moment:gooey-tab-bar */
+/* 球 30px 始终在 44px 胶囊内，不溢出——参考里也没有「鼓出来」的融合边，
+   所以这里不需要 goo filter（早期挂过一个从未定义的 filter 引用，等于没生效，已移除）。 */
+.mo--gooey {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 144px;
+  height: 44px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: #1e1e1e;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+}
+.mo--gooey .mo-goo-layer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+}
+.mo--gooey .mo-goo-layer b {
+  position: absolute;
+  top: 50%;
+  width: 30px;
+  height: 30px;
+  margin-top: -15px;
+  border-radius: 50%;
+  background: var(--mo-ink);
+  transition: transform 0.5s var(--mo-spring);
+}
+.mo--gooey svg {
+  position: relative;
+  width: 18px;
+  height: 18px;
+  stroke: #b9b9b9;
+  stroke-width: 1.55;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: stroke 0.3s ease;
+}
+.mo--gooey svg[data-on='true'] {
+  stroke: #141414;
+}
+/* #endregion */
+
+/* #region moment:blocks-scale */
+/* 参考里四块始终是同样亮度的白色，只有缩放在脉冲——不能靠压暗来做节奏 */
+.mo--blocks {
+  display: grid;
+  grid-template-columns: repeat(2, 35px);
+  grid-template-rows: repeat(2, 35px);
+  gap: 6px;
+}
+.mo--blocks i {
+  border-radius: 5px;
+  background: #e2e2e2;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.32);
+  animation: moBlock 1.1s var(--mo-spring) infinite;
+}
+.mo--blocks i:nth-child(2) {
+  animation-delay: 0.12s;
+}
+.mo--blocks i:nth-child(3) {
+  animation-delay: 0.24s;
+}
+.mo--blocks i:nth-child(4) {
+  animation-delay: 0.36s;
+}
+@keyframes moBlock {
+  0%,
+  55%,
+  100% {
+    transform: scale(0.82);
+  }
+  22% {
+    transform: scale(1.06);
+  }
+}
+/* #endregion */
+
+/* #region moment:stretch-toggle */
+.mo--stretch {
+  position: relative;
+  width: 108px;
+  height: 48px;
+  border-radius: 999px;
+  background: #2b2b2b;
+  animation: moStretchTrack 2s ease-in-out infinite alternate;
+}
+.mo--stretch b {
+  position: absolute;
+  left: 5px;
+  top: 5px;
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  background: var(--mo-ink);
+  transform-origin: 50% 50%;
+  animation: moStretchKnob 2s cubic-bezier(0.34, 1.4, 0.64, 1) infinite alternate;
+}
+@keyframes moStretchTrack {
+  0%,
+  35% {
+    background: #2b2b2b;
+  }
+  65%,
+  100% {
+    background: #e2e2e2;
+  }
+}
+@keyframes moStretchKnob {
+  0% {
+    transform: translateX(0) scaleX(1);
+  }
+  45% {
+    transform: translateX(31px) scaleX(1.34);
+  }
+  100% {
+    transform: translateX(60px) scaleX(1);
+  }
+}
+/* #endregion */
+
+/* #region moment:merge-drops */
+/* 参考：上面是不断滴落的小滴，下面是被灌满的大滴（不是反过来） */
+.mo--merge {
+  position: relative;
+  width: 96px;
+  height: 104px;
+  filter: url(#moGooMerge);
+}
+.mo--merge b {
+  position: absolute;
+  left: 50%;
+  border-radius: 50%;
+  background: var(--mo-ink);
+}
+.mo--merge b:nth-of-type(1) {
+  top: 6px;
+  width: 34px;
+  height: 34px;
+  margin-left: -17px;
+  animation: moMergeA 1.5s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
+}
+.mo--merge b:nth-of-type(2) {
+  top: 36px;
+  width: 52px;
+  height: 52px;
+  margin-left: -26px;
+  animation: moMergeB 1.5s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
+}
+@keyframes moMergeA {
+  0% {
+    transform: translateY(-6px) scale(0.86);
+  }
+  60% {
+    transform: translateY(4px) scale(1);
+  }
+  100% {
+    transform: translateY(12px) scale(1.06);
+  }
+}
+@keyframes moMergeB {
+  0% {
+    transform: translateY(2px) scale(1);
+  }
+  60% {
+    transform: translateY(0) scale(1.04);
+  }
+  100% {
+    transform: translateY(-3px) scale(1.08);
+  }
+}
+/* #endregion */
+
+/* #region moment:paper-plane */
+.mo--plane {
+  position: relative;
+  overflow: visible;
+  width: 112px;
+  height: 40px;
+}
+.mo--plane b {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: #232323;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  color: var(--mo-ink);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  overflow: hidden;
+}
+.mo--plane b i {
+  display: block;
+  font-style: normal;
+  transform: translateX(-5px);
+  animation: moPlaneText 2.2s ease-in-out infinite;
+}
+.mo--plane u {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: #232323;
+  transform-origin: 100% 50%;
+  animation: moPlaneCover 2.2s ease-in-out infinite;
+}
+.mo--plane svg {
+  position: absolute;
+  right: 11px;
+  top: 12px;
+  width: 15px;
+  height: 15px;
+  fill: var(--mo-ink);
+  animation: moPlaneFly 2.2s var(--mo-out) infinite;
+}
+@keyframes moPlaneText {
+  0%,
+  45% {
+    opacity: 1;
+  }
+  60%,
+  100% {
+    opacity: 0.92;
+  }
+}
+@keyframes moPlaneCover {
+  0%,
+  20% {
+    transform: scaleX(0);
+  }
+  55%,
+  70% {
+    transform: scaleX(0.3);
+  }
+  85%,
+  100% {
+    transform: scaleX(0);
+  }
+}
+@keyframes moPlaneFly {
+  0%,
+  32% {
+    transform: translate(0, 0) rotate(0deg);
+    opacity: 1;
+  }
+  46% {
+    transform: translate(7px, -9px) rotate(-10deg);
+    opacity: 1;
+  }
+  60% {
+    transform: translate(26px, -24px) rotate(-16deg);
+    opacity: 0.9;
+  }
+  72%,
+  100% {
+    transform: translate(42px, -40px) rotate(-22deg);
+    opacity: 0;
+  }
+}
+/* #endregion */
+
+/* #region moment:detent-dial */
+.mo--dial {
+  position: relative;
+  width: 92px;
+  height: 92px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24);
+}
+.mo--dial .mo-dial-ticks {
+  position: absolute;
+  inset: 0;
+}
+.mo--dial .mo-dial-ticks i {
+  position: absolute;
+  left: 50%;
+  top: -14px;
+  width: 2px;
+  height: 10px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: rgba(255, 255, 255, 0.22);
+  transform-origin: 50% 60px;
+  transition:
+    background 0.2s ease,
+    height 0.2s ease;
+}
+.mo--dial .mo-dial-ticks i[data-lit='true'] {
+  background: var(--mo-ink);
+  height: 12px;
+  margin-top: -2px;
+}
+/* 指针是一段半径：底端压在圆心，绕圆心转，别用「顶端在圆心」的写法 */
+.mo--dial .mo-dial-needle {
+  position: absolute;
+  inset: 0;
+  transform-origin: 50% 50%;
+  transition: transform 0.55s var(--mo-spring);
+}
+.mo--dial .mo-dial-needle::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 14px;
+  width: 4px;
+  height: 16px;
+  margin-left: -2px;
+  border-radius: 2px;
+  background: var(--mo-ink);
+}
+.mo--dial .mo-dial-value {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--mo-ink);
+}
+/* #endregion */
+
+/* #region moment:domino-row */
+/* 参考是 7 根 7×44 的细牌、间距 7，向右倒 48 度，逐根延迟 160ms 成一条斜浪 */
+.mo--domino {
+  display: flex;
+  align-items: flex-end;
+  gap: 7px;
+  height: 46px;
+}
+.mo--domino i {
+  display: block;
+  width: 7px;
+  height: 44px;
+  border-radius: 3.5px;
+  background: linear-gradient(100deg, #f4f4f4, #c0c0c0);
+  transform-origin: 50% 100%;
+  animation: moDomino 1.8s ease-in-out infinite;
+}
+@keyframes moDomino {
+  0%,
+  8% {
+    transform: rotate(0deg);
+  }
+  40%,
+  64% {
+    transform: rotate(48deg);
+  }
+  92%,
+  100% {
+    transform: rotate(0deg);
+  }
+}
+/* #endregion */
+
+/* #region moment:pebble-rating */
+.mo--pebble {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+.mo--pebble .mo-pebble-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.mo--pebble .mo-pebble-row i {
+  display: block;
+  width: 18px;
+  height: 15px;
+  border-radius: 999px;
+  background: #3a3a3a;
+  transition:
+    background 0.25s ease,
+    transform 0.5s var(--mo-spring);
+}
+.mo--pebble .mo-pebble-row i[data-y='1'] {
+  transform: translateY(-2px);
+}
+.mo--pebble .mo-pebble-row i[data-y='2'] {
+  transform: translateY(-3px);
+}
+.mo--pebble .mo-pebble-row i[data-on='true'] {
+  background: var(--mo-ink);
+}
+.mo--pebble .mo-pebble-row i[data-on='true'][data-y='1'] {
+  transform: translateY(-4px) scale(1.06);
+}
+.mo--pebble .mo-pebble-row i[data-on='true'][data-y='2'] {
+  transform: translateY(-5px) scale(1.08);
+}
+.mo--pebble .mo-pebble-count {
+  font-size: 10px;
+  color: var(--mo-dim);
+  letter-spacing: 0.04em;
+}
+/* #endregion */
+
+/* #region moment:jelly-pad */
+/* 参考是一块 64×64 的近方形圆角软胶：在卡面里左右跳（x −33 → +34），
+   落地压扁到 scale(1.1, 0.72)（约 70×46）、空中恢复到 1.06 高；底边有一层 4px 暗色厚度。
+   形变锚点在底边，所以压扁时只塌上半部分。 */
+.mo--jelly {
+  width: 64px;
+  height: 64px;
+  border-radius: 20px;
+  background: linear-gradient(158deg, #fdfdfd 6%, #d8d8d8 58%, #bcbcbc 100%);
+  box-shadow:
+    0 4px 0 0 #6f6f6f,
+    0 11px 18px rgba(0, 0, 0, 0.5),
+    inset 0 2px 0 rgba(255, 255, 255, 0.92),
+    inset -4px -8px 12px -8px rgba(0, 0, 0, 0.22);
+  transform-origin: 50% 100%;
+  animation: moJelly 1.6s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+@keyframes moJelly {
+  0% {
+    transform: translate(-33px, 0) rotate(-6deg) scale(1.06, 0.86);
+  }
+  20% {
+    transform: translate(-8px, -14px) rotate(-2deg) scale(0.94, 1.06);
+  }
+  40% {
+    transform: translate(30px, -10px) rotate(6deg) scale(0.96, 1.05);
+  }
+  55% {
+    transform: translate(34px, 0) rotate(8deg) scale(1.1, 0.72);
+  }
+  78% {
+    transform: translate(0, -8px) rotate(0deg) scale(0.97, 1.04);
+  }
+  100% {
+    transform: translate(-33px, 0) rotate(-6deg) scale(1.06, 0.86);
+  }
+}
+/* #endregion */
+
+/* #region moment:swipe-confirm */
+/* 参考里轨道始终是一块灰色胶囊，进度靠轨道整体变亮表达，
+ * 不会出现「整条被白色填满」的观感；滑块才是白色的那个圆。 */
+.mo--swipe {
+  position: relative;
+  width: 134px;
+  height: 40px;
+  border-radius: 999px;
+  background: #262626;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+  animation: moSwipeTrack 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+.mo--swipe .mo-swipe-knob {
+  box-shadow: 0 2px 7px rgba(0, 0, 0, 0.45);
+  position: absolute;
+  left: 5px;
+  top: 5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  background: var(--mo-ink);
+  color: #141414;
+  animation: moSwipeKnob 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+/* 参考在滑道右端有 3 个「>>>」提示，滑块走过会淡出 */
+.mo--swipe .mo-swipe-hint {
+  position: absolute;
+  right: 13px;
+  top: 50%;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  transform: translateY(-50%);
+  animation: moSwipeHint 2.4s ease-in-out infinite;
+}
+.mo--swipe .mo-swipe-hint i {
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid rgba(255, 255, 255, 0.24);
+  border-top: 1.5px solid rgba(255, 255, 255, 0.24);
+  transform: rotate(45deg);
+}
+/* 滑块 62% 靠到右端，「>>>」在它到达前后各留一点余量淡出，96% 滑块回位时再出现 */
+@keyframes moSwipeHint {
+  0%,
+  30% {
+    opacity: 1;
+  }
+  48%,
+  86% {
+    opacity: 0;
+  }
+  96%,
+  100% {
+    opacity: 1;
+  }
+}
+.mo--swipe .mo-swipe-knob svg {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  stroke: currentColor;
+  stroke-width: 2;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.mo--swipe .mo-swipe-arrow {
+  animation: moSwipeArrow 2.4s ease-in-out infinite;
+}
+.mo--swipe .mo-swipe-check {
+  opacity: 0;
+  animation: moSwipeCheck 2.4s ease-in-out infinite;
+}
+/* 对勾只在滑块停在右端时出现（72~80%），回程前就淡掉——
+   否则滑块已经滑回左端、按钮上还挂着一个勾，像是状态错乱 */
+@keyframes moSwipeCheck {
+  0%,
+  64% {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  72%,
+  80% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  88%,
+  100% {
+    opacity: 0;
+    transform: scale(1);
+  }
+}
+@keyframes moSwipeTrack {
+  0%,
+  18% {
+    background: #262626;
+  }
+  34% {
+    background: #313131;
+  }
+  62%,
+  92% {
+    background: #454545;
+  }
+  100% {
+    background: #262626;
+  }
+}
+@keyframes moSwipeKnob {
+  0%,
+  18% {
+    transform: translateX(0);
+  }
+  62%,
+  80% {
+    transform: translateX(94px);
+  }
+  96%,
+  100% {
+    transform: translateX(0);
+  }
+}
+@keyframes moSwipeArrow {
+  0%,
+  18% {
+    opacity: 1;
+  }
+  40%,
+  90% {
+    opacity: 0;
+  }
+}
+/* #endregion */
+
+/* #region moment:bookmark */
+.mo--bookmark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 62px;
+  height: 62px;
+  border-radius: 18px;
+  background: #242424;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  transition: transform 0.5s var(--mo-spring);
+}
+.mo--bookmark svg {
+  width: 22px;
+  height: 26px;
+  stroke: var(--mo-soft);
+  stroke-width: 1.6;
+  fill: transparent;
+  stroke-linejoin: round;
+  transition:
+    fill 0.3s ease,
+    stroke 0.3s ease,
+    transform 0.45s var(--mo-spring);
+}
+.mo--bookmark[data-on='true'] {
+  transform: scale(0.96);
+}
+.mo--bookmark[data-on='true'] svg {
+  fill: var(--mo-ink);
+  stroke: var(--mo-ink);
+  transform: translateY(3px) scale(0.94);
+}
+/* #endregion */
+
+/* #region moment:depth-stack */
+/* 参考是 4 张 72×50 的卡片，从左上（最亮）斜铺到右下（最暗），每张有自己的倾角；
+   只有最前那张中间是内容块，其余在右下角点两行短字。 */
+.mo--depth {
+  position: relative;
+  width: 132px;
+  height: 98px;
+}
+.mo--depth i {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 74px;
+  height: 52px;
+  margin: -26px 0 0 -37px;
+  border-radius: 12px;
+  box-shadow: 0 7px 14px rgba(0, 0, 0, 0.45);
+}
+.mo--depth i::after {
+  content: '';
+  position: absolute;
+  right: 9px;
+  bottom: 9px;
+  width: 13px;
+  height: 9px;
+  background: repeating-linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 0.3) 0 2px,
+    transparent 2px 5px
+  );
+}
+.mo--depth i:nth-child(1) {
+  z-index: 4;
+  background: linear-gradient(160deg, #bebebe, #a1a1a1);
+  animation: moDepthA 1.6s ease-in-out infinite;
+}
+.mo--depth i:nth-child(2) {
+  z-index: 3;
+  background: linear-gradient(160deg, #949494, #787878);
+  animation: moDepthB 1.6s ease-in-out infinite;
+}
+.mo--depth i:nth-child(3) {
+  z-index: 2;
+  background: linear-gradient(160deg, #6b6b6b, #565656);
+  animation: moDepthC 1.6s ease-in-out infinite;
+}
+.mo--depth i:nth-child(4) {
+  z-index: 1;
+  background: linear-gradient(160deg, #4e4e4e, #3a3a3a);
+  animation: moDepthD 1.6s ease-in-out infinite;
+}
+/* 最前那张中间是一块图，不再画短字 */
+.mo--depth i:nth-child(1)::before {
+  content: '';
+  position: absolute;
+  inset: 6px;
+  border-radius: 12px;
+  background: #8a8a8a;
+}
+.mo--depth i:nth-child(1)::after {
+  display: none;
+}
+@keyframes moDepthA {
+  0%,
+  100% {
+    transform: translate(-14px, -25px) rotate(-4deg);
+  }
+  50% {
+    transform: translate(-17px, -28px) rotate(-5deg);
+  }
+}
+@keyframes moDepthB {
+  0%,
+  100% {
+    transform: translate(32px, -15px) rotate(4deg);
+  }
+  50% {
+    transform: translate(35px, -13px) rotate(5deg);
+  }
+}
+@keyframes moDepthC {
+  0%,
+  100% {
+    transform: translate(-31px, 6px) rotate(-3deg);
+  }
+  50% {
+    transform: translate(-34px, 8px) rotate(-4deg);
+  }
+}
+@keyframes moDepthD {
+  0%,
+  100% {
+    transform: translate(8px, 27px) rotate(2deg);
+  }
+  50% {
+    transform: translate(11px, 29px) rotate(3deg);
+  }
+}
+/* #endregion */
+
+/* #region moment:menu-morph */
+/* 参考的汉堡按钮是一个更亮、更大的圆角底板（#3a3a3a），三根线也明显更粗更长 */
+.mo--morph {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 78px;
+  height: 76px;
+  border-radius: 19px;
+  background: #3a3a3a;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    0 8px 18px rgba(0, 0, 0, 0.45);
+}
+.mo--morph i {
+  display: block;
+  width: 44px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--mo-ink);
+  transition:
+    transform 0.55s cubic-bezier(0.65, 0, 0.35, 1),
+    opacity 0.2s ease;
+}
+.mo--morph[data-open='true'] i:nth-child(1) {
+  transform: translateY(11px) rotate(45deg);
+}
+.mo--morph[data-open='true'] i:nth-child(2) {
+  opacity: 0;
+  transform: scaleX(0.3);
+}
+.mo--morph[data-open='true'] i:nth-child(3) {
+  transform: translateY(-11px) rotate(-45deg);
+}
+/* #endregion */
+
+/* #region moment:elastic-string */
+.mo--string {
+  width: 148px;
+  height: 96px;
+}
+.mo--string svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.mo--string path.mo-string-line {
+  fill: none;
+  stroke: var(--mo-ink);
+  stroke-width: 4;
+  stroke-linecap: round;
+}
+.mo--string circle {
+  fill: var(--mo-ink);
+}
+/* #endregion */
+
+/* #region moment:ripple-pad */
+/* 参考是 5 圈几乎铺满卡面的细环，没有底板；用宽高动画而不是 scale，
+ * 否则圆环的 1px 描边会跟着放大成粗边。 */
+.mo--ripple {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 138px;
+  height: 126px;
+  border-radius: 22px;
+  background: #171717;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.04);
+  overflow: hidden;
+}
+.mo--ripple i {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 24px;
+  height: 24px;
+  margin: -12px 0 0 -12px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  animation: moRipple 1.8s ease-out infinite;
+}
+.mo--ripple i:nth-child(2) {
+  animation-delay: 0.36s;
+}
+.mo--ripple i:nth-child(3) {
+  animation-delay: 0.72s;
+}
+.mo--ripple i:nth-child(4) {
+  animation-delay: 1.08s;
+}
+.mo--ripple i:nth-child(5) {
+  animation-delay: 1.44s;
+}
+.mo--ripple b {
+  position: relative;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--mo-ink);
+}
+@keyframes moRipple {
+  0% {
+    width: 24px;
+    height: 24px;
+    margin: -12px 0 0 -12px;
+    opacity: 0.8;
+  }
+  100% {
+    width: 96px;
+    height: 96px;
+    margin: -48px 0 0 -48px;
+    opacity: 0;
+  }
+}
+/* #endregion */
+
+/* #region moment:worm-dots */
+.mo--worm {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 134px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: #191919;
+}
+.mo--worm u {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #3d3d3d;
+}
+.mo--worm .mo-worm-layer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  animation: moWormMove 1.6s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
+}
+.mo--worm .mo-worm-layer b {
+  position: absolute;
+  top: 50%;
+  width: 9px;
+  height: 9px;
+  margin-top: -4.5px;
+  border-radius: 50%;
+  background: var(--mo-ink);
+}
+.mo--worm .mo-worm-layer b:nth-of-type(1) {
+  left: 10px;
+}
+.mo--worm .mo-worm-layer b:nth-of-type(2) {
+  left: 20px;
+}
+.mo--worm .mo-worm-layer b:nth-of-type(3) {
+  left: 30px;
+  animation: moWormBulge 0.8s ease-in-out infinite alternate;
+}
+@keyframes moWormMove {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(92px);
+  }
+}
+@keyframes moWormBulge {
+  0% {
+    transform: scale(1);
+  }
+  100% {
+    transform: scale(1.26);
+  }
+}
+/* #endregion */
+
+/* #region moment:download-ring */
+/* 参考是「深色圆钮 + 一段长度呼吸的弧」，不是下载按钮 */
+.mo--dl {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 76px;
+  height: 76px;
+  border-radius: 50%;
+  background: #2c2c2c;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.06),
+    0 10px 20px rgba(0, 0, 0, 0.45);
+}
+.mo--dl .mo-dl-spinner {
+  width: 40px;
+  height: 40px;
+  animation: moDlSpin 1.4s linear infinite;
+}
+.mo--dl .mo-dl-track {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.1);
+  stroke-width: 3;
+}
+.mo--dl .mo-dl-arc {
+  fill: none;
+  stroke: var(--mo-ink);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 74 95;
+  animation: moDlArc 1.4s ease-in-out infinite;
+}
+@keyframes moDlSpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+@keyframes moDlArc {
+  0% {
+    stroke-dasharray: 18 95;
+    stroke-dashoffset: 0;
+  }
+  50% {
+    stroke-dasharray: 74 95;
+    stroke-dashoffset: -18;
+  }
+  100% {
+    stroke-dasharray: 18 95;
+    stroke-dashoffset: -92;
+  }
+}
+/* #endregion */
+
+/* #region moment:leaf-tabs */
+/* 参考：142×28 的深色胶囊，激活态不是整条高亮，而是一枚 34×28 的浅灰圆角块
+   （与胶囊等高、不溢出）在四个页签之间滑动；下面是 7 根 10px 宽的柱状图，
+   前 4 根亮、后 3 根暗，柱高 14~34。 */
+.mo--leaf {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.mo--leaf .mo-leaf-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 142px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: #1c1c1c;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+}
+.mo--leaf .mo-leaf-pill {
+  position: absolute;
+  left: 6px;
+  top: 0;
+  width: 34px;
+  height: 28px;
+  border-radius: 9px;
+  background: #9c9c9c;
+  transition: transform 0.4s var(--mo-spring);
+  z-index: 1;
+}
+.mo--leaf .mo-leaf-bar span {
+  position: relative;
+  width: 30px;
+  text-align: center;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  color: var(--mo-dim);
+  transition: color 0.3s ease;
+  z-index: 2;
+}
+.mo--leaf .mo-leaf-bar span[data-on='true'] {
+  color: #161616;
+  font-weight: 600;
+}
+.mo--leaf .mo-leaf-chart {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: 40px;
+}
+.mo--leaf .mo-leaf-chart i {
+  display: block;
+  width: 10px;
+  border-radius: 2px;
+  background: #5f5f5f;
+  transition: height 0.42s cubic-bezier(0.34, 1.3, 0.64, 1) 0.08s;
+}
+.mo--leaf .mo-leaf-chart i:nth-child(-n + 4) {
+  background: #dcdcdc;
+}
+/* #endregion */
+
+/* #region moment:bell-toggle */
+.mo--bell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.mo--bell .mo-bell-tile {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 72px;
+  height: 72px;
+  border-radius: 20px;
+  background: #262626;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+  transition:
+    background 0.3s ease,
+    box-shadow 0.3s ease;
+}
+/* 参考里「开」是一块近白的底板 + 深色铃铛，而不是稍微亮一点的深灰 */
+.mo--bell .mo-bell-tile[data-on='true'] {
+  background: linear-gradient(170deg, #f4f4f4, #cfcfcf);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.6),
+    0 10px 22px rgba(0, 0, 0, 0.45);
+}
+.mo--bell .mo-bell-tile svg {
+  width: 28px;
+  height: 28px;
+  stroke: #cfcfcf;
+  stroke-width: 1.8;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transform-origin: 50% 0%;
+  transition: stroke 0.3s ease;
+}
+.mo--bell .mo-bell-tile[data-on='true'] svg {
+  stroke: #1b1b1b;
+}
+.mo--bell .mo-bell-tile[data-ring='true'] svg {
+  animation: moBellRing 0.9s cubic-bezier(0.36, 0, 0.64, 1);
+}
+.mo--bell .mo-bell-badge {
+  position: absolute;
+  right: -5px;
+  top: -5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--mo-ink);
+  color: #141414;
+  font-size: 9px;
+  font-weight: 700;
+  transform: scale(0);
+  transition:
+    transform 0.35s var(--mo-spring),
+    background 0.3s ease,
+    color 0.3s ease;
+}
+.mo--bell .mo-bell-badge[data-on='true'] {
+  transform: scale(1);
+  background: #161616;
+  color: #f2f2f2;
+}
+.mo--bell .mo-bell-label {
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  color: var(--mo-dim);
+  transition: color 0.3s ease;
+}
+.mo--bell .mo-bell-tile[data-on='true'] ~ .mo-bell-label {
+  color: var(--mo-ink);
+}
+@keyframes moBellRing {
+  0% {
+    transform: rotate(0deg);
+  }
+  15% {
+    transform: rotate(14deg);
+  }
+  32% {
+    transform: rotate(-12deg);
+  }
+  50% {
+    transform: rotate(9deg);
+  }
+  68% {
+    transform: rotate(-6deg);
+  }
+  84% {
+    transform: rotate(3deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+/* #endregion */
+
+/* #region moment:ink-switch */
+.mo--ink {
+  position: relative;
+  width: 104px;
+  height: 48px;
+  border-radius: 999px;
+  background: #2b2b2b;
+  overflow: hidden;
+  animation: moInkTrack 2.4s cubic-bezier(0.34, 1.3, 0.64, 1) infinite alternate;
+}
+@keyframes moInkTrack {
+  0%,
+  20% {
+    background: #2b2b2b;
+  }
+  80%,
+  100% {
+    background: #e4e4e4;
+  }
+}
+.mo--ink .mo-ink-blob {
+  position: absolute;
+  left: 10px;
+  top: 17px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #161616;
+  filter: blur(5px);
+  animation: moInkBlob 2.4s cubic-bezier(0.34, 1.3, 0.64, 1) infinite alternate;
+}
+.mo--ink .mo-ink-knob {
+  position: absolute;
+  left: 10px;
+  top: 17px;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  animation:
+    moInkKnob 2.4s cubic-bezier(0.34, 1.3, 0.64, 1) infinite alternate,
+    moInkKnobColor 2.4s linear infinite alternate;
+}
+@keyframes moInkKnob {
+  0% {
+    transform: translateX(0) scale(0.8);
+  }
+  40% {
+    transform: translateX(34px) scale(1);
+  }
+  100% {
+    transform: translateX(66px) scale(1);
+  }
+}
+@keyframes moInkKnobColor {
+  0%,
+  38% {
+    background: #f2f2f2;
+  }
+  62%,
+  100% {
+    background: #141414;
+  }
+}
+@keyframes moInkBlob {
+  0% {
+    transform: translateX(0) scale(0.5);
+    opacity: 0.25;
+  }
+  40% {
+    transform: translateX(36px) scale(3.4);
+    opacity: 0.8;
+  }
+  100% {
+    transform: translateX(66px) scale(1);
+    opacity: 0;
+  }
+}
+/* #endregion */
+
+/* #region moment:rocker-switch */
+/* 参考是一枚有厚度的跷板：深色外壳 + 左右两块明暗反差很大的翘板，
+ * 左块后退变暗、右块迎光变亮，靠 rotateY 做出透视。 */
+.mo--rocker {
+  display: flex;
+  width: 112px;
+  height: 58px;
+  padding: 4px;
+  gap: 2px;
+  border-radius: 16px;
+  background: #191919;
+  box-shadow:
+    inset 0 3px 8px rgba(0, 0, 0, 0.75),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05),
+    0 10px 22px rgba(0, 0, 0, 0.4);
+  perspective: 150px;
+}
+.mo--rocker i {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #6d6d6d, #454545);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  transition:
+    background 0.4s ease,
+    transform 0.4s cubic-bezier(0.34, 1.3, 0.64, 1),
+    box-shadow 0.4s ease;
+}
+.mo--rocker i:nth-child(1) {
+  transform-origin: 100% 50%;
+  animation: moRockerLeft 2s cubic-bezier(0.34, 1.3, 0.64, 1) infinite alternate;
+}
+.mo--rocker i:nth-child(2) {
+  transform-origin: 0% 50%;
+  animation: moRockerRight 2s cubic-bezier(0.34, 1.3, 0.64, 1) infinite alternate;
+}
+.mo--rocker i::before {
+  content: '';
+  width: 3px;
+  height: 16px;
+  border-radius: 2px;
+  background: rgba(0, 0, 0, 0.55);
+}
+.mo--rocker i:nth-child(2)::before {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(0, 0, 0, 0.55);
+  background: transparent;
+}
+.mo--rocker i:nth-child(1)::before {
+  animation: moRockerMarkBar 2s cubic-bezier(0.34, 1.3, 0.64, 1) infinite alternate;
+}
+.mo--rocker i:nth-child(2)::before {
+  animation: moRockerMarkRing 2s cubic-bezier(0.34, 1.3, 0.64, 1) infinite alternate;
+}
+@keyframes moRockerLeft {
+  0%,
+  32% {
+    transform: rotateY(24deg) translateZ(-2px);
+    background: linear-gradient(180deg, #4c4c4c, #2e2e2e);
+    box-shadow: inset 0 -4px 10px rgba(0, 0, 0, 0.6);
+  }
+  72%,
+  100% {
+    transform: rotateY(-6deg);
+    background: linear-gradient(180deg, #ececec, #c4c4c4);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4);
+  }
+}
+@keyframes moRockerMarkBar {
+  0%,
+  32% {
+    background: rgba(255, 255, 255, 0.55);
+  }
+  72%,
+  100% {
+    background: rgba(18, 18, 18, 0.62);
+  }
+}
+@keyframes moRockerMarkRing {
+  0%,
+  32% {
+    border-color: rgba(18, 18, 18, 0.62);
+  }
+  72%,
+  100% {
+    border-color: rgba(255, 255, 255, 0.55);
+  }
+}
+@keyframes moRockerRight {
+  0%,
+  32% {
+    transform: rotateY(-6deg);
+    background: linear-gradient(180deg, #ececec, #c4c4c4);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4);
+  }
+  72%,
+  100% {
+    transform: rotateY(-24deg) translateZ(-2px);
+    background: linear-gradient(180deg, #4c4c4c, #2e2e2e);
+    box-shadow: inset 0 -4px 10px rgba(0, 0, 0, 0.6);
+  }
+}
+/* #endregion */
+
+/* #region moment:scrub-wave */
+.mo--wave {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.mo--wave .mo-wave-play {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  width: 29px;
+  height: 29px;
+  border-radius: 999px;
+  background: var(--mo-ink);
+}
+.mo--wave .mo-wave-play i {
+  width: 3px;
+  height: 10px;
+  border-radius: 1px;
+  background: #141414;
+}
+.mo--wave .mo-wave-bars {
+  display: flex;
+  align-items: center;
+  gap: 1.2px;
+  height: 52px;
+}
+.mo--wave .mo-wave-bars i {
+  display: block;
+  width: 2.5px;
+  border-radius: 1px;
+  background: #6a6a6a;
+  /* 柱高是静态的（波形本身不动），只有播放头扫过时换色 */
+  transition: background 0.18s linear;
+}
+.mo--wave .mo-wave-bars i[data-played='true'] {
+  background: var(--mo-ink);
+}
+/* #endregion */
+
+/* #region moment:squash-play */
+/* 参考是一枚 84 宽的大按钮，底厚一层约 9px 的灰阶层，压下去变扁变宽 */
+.mo--squash {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  width: 84px;
+  height: 70px;
+  border-radius: 24px;
+  background: linear-gradient(180deg, #fbfbfb, #ececec);
+  box-shadow:
+    0 9px 0 #a9a9a9,
+    0 16px 24px rgba(0, 0, 0, 0.55);
+  animation: moSquash 1.2s var(--mo-spring) infinite;
+}
+.mo--squash i {
+  width: 8px;
+  height: 30px;
+  border-radius: 3px;
+  background: #151515;
+  animation: moSquashBars 1.2s steps(1, end) infinite;
+}
+.mo--squash b {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  /* 三角重心在底部 1/3 处：bbox 居中会看成偏右，向左多让 4px */
+  margin: -17px 0 0 -13px;
+  border-left: 28px solid #151515;
+  border-top: 17px solid transparent;
+  border-bottom: 17px solid transparent;
+  opacity: 0;
+  animation: moSquashTriangle 1.2s steps(1, end) infinite;
+}
+@keyframes moSquashBars {
+  0%,
+  50% {
+    opacity: 1;
+  }
+  51%,
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes moSquashTriangle {
+  0%,
+  50% {
+    opacity: 0;
+  }
+  51%,
+  100% {
+    opacity: 1;
+  }
+}
+@keyframes moSquash {
+  0% {
+    transform: scale(1.12, 0.86) translateY(4px);
+    box-shadow:
+      0 4px 0 #a9a9a9,
+      0 7px 12px rgba(0, 0, 0, 0.55);
+  }
+  22% {
+    transform: scale(0.95, 1.08) translateY(-3px);
+    box-shadow:
+      0 12px 0 #a9a9a9,
+      0 20px 28px rgba(0, 0, 0, 0.55);
+  }
+  40%,
+  60% {
+    transform: scale(1.02, 0.98) translateY(0);
+    box-shadow:
+      0 9px 0 #a9a9a9,
+      0 16px 24px rgba(0, 0, 0, 0.55);
+  }
+  100% {
+    transform: scale(1.12, 0.86) translateY(4px);
+    box-shadow:
+      0 4px 0 #a9a9a9,
+      0 7px 12px rgba(0, 0, 0, 0.55);
+  }
+}
+/* #endregion */
+
+/* #region moment:rubber-search */
+.mo--rubber {
+  display: flex;
+  align-items: center;
+  height: 40px;
+  border-radius: 999px;
+  background: #343434;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+  animation: moRubberSize 3s cubic-bezier(0.34, 1.4, 0.64, 1) infinite;
+}
+.mo--rubber svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin-left: 12px;
+  stroke: #b4b4b4;
+  stroke-width: 1.8;
+  fill: none;
+  stroke-linecap: round;
+}
+.mo--rubber span {
+  margin-left: 8px;
+  font-size: 11px;
+  color: #b4b4b4;
+  white-space: nowrap;
+  opacity: 0;
+  animation: moRubberText 3s ease-in-out infinite;
+}
+@keyframes moRubberSize {
+  0%,
+  22% {
+    width: 38px;
+  }
+  34% {
+    width: 140px;
+  }
+  40%,
+  68% {
+    width: 134px;
+  }
+  82% {
+    width: 36px;
+  }
+  92%,
+  100% {
+    width: 38px;
+  }
+}
+@keyframes moRubberText {
+  0%,
+  28% {
+    opacity: 0;
+    transform: translateX(-4px);
+  }
+  42%,
+  66% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  78%,
+  100% {
+    opacity: 0;
+  }
+}
+/* #endregion */
+
+/* #region moment:odometer */
+/* 参考的胶囊 46 高、加减钮是 36 的大圆，数字 26px；按钮几乎顶到胶囊上下沿 */
+.mo--odo {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 46px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #1e1e1e;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+}
+.mo--odo button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: #3d3d3d;
+  color: #e2e2e2;
+  font:
+    500 16px/1 ui-sans-serif,
+    system-ui,
+    sans-serif;
+}
+.mo--odo .mo-odo-value {
+  display: flex;
+  align-items: center;
+  /* 一位数时也要落在胶囊正中，否则会贴到左边加减钮上 */
+  justify-content: center;
+  min-width: 54px;
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  height: 28px;
+}
+.mo--odo .mo-odo-col {
+  position: relative;
+  width: 15px;
+  height: 28px;
+  overflow: hidden;
+}
+.mo--odo .mo-odo-col i {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: block;
+  width: 100%;
+  height: 28px;
+  line-height: 28px;
+  text-align: center;
+  font-style: normal;
+  transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+/* #endregion */
+
+/* #region moment:tide-progress */
+.mo--tide {
+  position: relative;
+  width: 104px;
+  height: 104px;
+  border-radius: 50%;
+  background: #1a1a1a;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+}
+.mo--tide .mo-tide-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+/* 参考的液面是一条会走的浪：白色主体 + 上面一层更暗的浪尖 */
+.mo--tide .mo-tide-wave--front {
+  fill: var(--mo-ink);
+  animation: moTideDrift 4.4s ease-in-out infinite;
+}
+.mo--tide .mo-tide-wave--back {
+  fill: rgba(158, 158, 158, 0.55);
+  animation: moTideDrift 6.8s ease-in-out infinite reverse;
+}
+.mo--tide .mo-tide-value {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--mo-ink);
+  transition: color 0.2s linear;
+}
+@keyframes moTideDrift {
+  0% {
+    transform: translateX(-11px);
+  }
+  50% {
+    transform: translateX(5px);
+  }
+  100% {
+    transform: translateX(-11px);
+  }
+}
+/* #endregion */
+
+/* #region moment:eclipse-half */
+.mo--eclipse {
+  position: relative;
+  width: 92px;
+  height: 92px;
+  animation: moEclipseSpin 3.2s linear infinite;
+}
+.mo--eclipse svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  transform: rotate(-90deg);
+}
+.mo--eclipse circle {
+  fill: none;
+  stroke: var(--mo-ink);
+  stroke-width: 5;
+  stroke-linecap: round;
+  stroke-dasharray: 40 210;
+  animation: moEclipseArc 3.2s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+}
+@keyframes moEclipseSpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+@keyframes moEclipseArc {
+  0% {
+    stroke-dasharray: 30 210;
+    stroke-dashoffset: 0;
+  }
+  50% {
+    stroke-dasharray: 112 210;
+    stroke-dashoffset: -30;
+  }
+  100% {
+    stroke-dasharray: 30 210;
+    stroke-dashoffset: -172;
+  }
+}
+/* #endregion */
+
+/* #region moment:magnet-grid */
+.mo--magnet {
+  display: grid;
+  grid-template-columns: repeat(9, 5px);
+  grid-template-rows: repeat(8, 5px);
+  gap: 11px;
+}
+.mo--magnet i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--mo-ink);
+  opacity: 0.28;
+  transform: scale(1);
+  will-change: transform, opacity;
+}
+/* #endregion */
+
+/* #region moment:checklist */
+.mo--check {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mo--check .mo-check-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 134px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  background: #202020;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+  transition: background 0.3s ease;
+}
+.mo--check .mo-check-row[data-done='true'] {
+  background: #262626;
+}
+.mo--check .mo-check-box {
+  position: relative;
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.28);
+  transition:
+    background 0.25s ease,
+    box-shadow 0.25s ease;
+}
+.mo--check .mo-check-row[data-done='true'] .mo-check-box {
+  background: var(--mo-ink);
+  box-shadow: none;
+}
+.mo--check .mo-check-box svg {
+  position: absolute;
+  left: 0.5px;
+  top: 0.5px;
+  width: 11px;
+  height: 11px;
+  stroke: #141414;
+  stroke-width: 2.4;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 14;
+  stroke-dashoffset: 14;
+  transition: stroke-dashoffset 0.3s ease 0.1s;
+}
+.mo--check .mo-check-row[data-done='true'] .mo-check-box svg {
+  stroke-dashoffset: 0;
+}
+.mo--check .mo-check-label {
+  position: relative;
+  font-size: 10px;
+  letter-spacing: 0;
+  white-space: nowrap;
+  color: var(--mo-soft);
+  transition: color 0.3s ease;
+}
+.mo--check .mo-check-row[data-done='true'] .mo-check-label {
+  color: rgba(255, 255, 255, 0.5);
+}
+.mo--check .mo-check-label::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 0;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.45);
+  transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1) 0.08s;
+}
+.mo--check .mo-check-row[data-done='true'] .mo-check-label::after {
+  width: 100%;
+}
+/* #endregion */
+
+/* #region moment:flip-coin */
+.mo--coin {
+  position: relative;
+  width: 46px;
+  height: 62px;
+  border-radius: 50%;
+  background: linear-gradient(105deg, #f2f2f2 0%, #b4b4b4 42%, #eeeeee 58%, #a8a8a8 100%);
+  background-size: 200% 100%;
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.5);
+  animation: moCoin 1.6s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+.mo--coin::before {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+}
+.mo--coin::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 14%;
+  width: 2px;
+  height: 72%;
+  margin-left: -1px;
+  border-radius: 2px;
+  background: rgba(20, 20, 20, 0.12);
+}
+/* 用 scaleX 而不是 rotateY：rotateY 到 90° 会整块消失，参考里侧立时仍是一条亮边 */
+@keyframes moCoin {
+  0% {
+    transform: scaleX(1);
+    background-position: 0% 0;
+  }
+  25% {
+    transform: scaleX(0.08);
+    background-position: 50% 0;
+  }
+  50% {
+    transform: scaleX(1);
+    background-position: 100% 0;
+  }
+  75% {
+    transform: scaleX(0.08);
+    background-position: 50% 0;
+  }
+  100% {
+    transform: scaleX(1);
+    background-position: 0% 0;
+  }
+}
+/* #endregion */
+
+/* #region moment:radial-menu */
+/* 参考的卫星按钮是浅灰底 + 白图标，沿上弧排开；中心是白圆 + 深色叉。 */
+.mo--radial {
+  position: relative;
+  width: 122px;
+  height: 104px;
+}
+.mo--radial .mo-radial-center {
+  position: absolute;
+  left: 50%;
+  top: 71px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  margin: -22px 0 0 -22px;
+  border-radius: 999px;
+  background: var(--mo-ink);
+  color: #141414;
+  transition: transform 0.5s var(--mo-spring);
+  z-index: 2;
+}
+.mo--radial .mo-radial-center svg {
+  width: 15px;
+  height: 15px;
+  stroke: #141414;
+  stroke-width: 2;
+  stroke-linecap: round;
+  transition: transform 0.5s var(--mo-spring);
+}
+.mo--radial[data-open='true'] .mo-radial-center {
+  transform: scale(0.94);
+}
+.mo--radial[data-open='true'] .mo-radial-center svg {
+  transform: rotate(45deg);
+}
+.mo--radial .mo-radial-item {
+  position: absolute;
+  left: 50%;
+  top: 71px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  margin: -18px 0 0 -18px;
+  border-radius: 999px;
+  background: #6e6e6e;
+  opacity: 0;
+  transform: translate(0, 0) scale(0.4);
+  transition:
+    transform 0.5s var(--mo-spring),
+    opacity 0.25s ease;
+}
+.mo--radial[data-open='true'] .mo-radial-item {
+  opacity: 1;
+}
+.mo--radial .mo-radial-item svg {
+  width: 16px;
+  height: 16px;
+  stroke: #f2f2f2;
+  stroke-width: 1.7;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* #endregion */
+
+/* #region moment:dot-revolve */
+.mo--orbit {
+  position: relative;
+  width: 96px;
+  height: 96px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 14px #343434;
+  animation: moOrbitSpin 1.4s linear infinite;
+}
+.mo--orbit b {
+  position: absolute;
+  left: 50%;
+  top: -7px;
+  width: 15px;
+  height: 15px;
+  margin-left: -7.5px;
+  border-radius: 50%;
+  background: var(--mo-ink);
+  box-shadow: 0 0 12px rgba(255, 255, 255, 0.6);
+}
+.mo--orbit::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(from 296deg, rgba(255, 255, 255, 0.5), transparent 34%);
+  -webkit-mask: radial-gradient(circle, transparent 72%, #000 73%);
+  mask: radial-gradient(circle, transparent 72%, #000 73%);
+}
+@keyframes moOrbitSpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+/* #endregion */

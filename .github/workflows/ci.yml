@@ -39,6 +39,9 @@ jobs:
       - name: 共享枚举同步校验
         run: pnpm check:enums
 
+      - name: 格式检查（check 模式，不改文件）
+        run: pnpm format:check
+
       - name: Lint（check 模式，不改文件）
         run: pnpm lint:check
 

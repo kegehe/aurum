@@ -1,3 +1,4 @@
+import { Transform } from 'class-transformer';
 import { IsNotEmpty, IsOptional, IsString, IsUUID, MaxLength, ValidateIf } from 'class-validator';
 
 /**
@@ -5,7 +6,13 @@ import { IsNotEmpty, IsOptional, IsString, IsUUID, MaxLength, ValidateIf } from 
  * 仅允许更新标题、描述、来源、作者、分类
  */
 export class UpdateResourceDto {
-  @IsOptional()
+  /**
+   * 省略表示不修改。
+   * 空字符串（含仅空白）表示清除自定义标题；不接受 null，因为标题列不可为空。
+   * 存空串后，列表和详情会回退显示 originalFilename。
+   */
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @ValidateIf((_, value) => value !== undefined)
   @IsString()
   @MaxLength(255)
   title?: string;

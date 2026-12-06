@@ -103,6 +103,12 @@ export class SearchService {
       conditions.push({ acquisitionMode: dto.acquisitionMode });
     }
 
+    // 重复资源筛选：只保留 duplicateOfId 非空的记录。
+    // 原资源被彻底删除时外键 SetNull，这些记录会自动退出该视图（requirement 4）。
+    if (dto.duplicateOnly) {
+      conditions.push({ duplicateOfId: { not: null } });
+    }
+
     // 布尔/枚举筛选
     if (dto.isFavorite !== undefined) {
       conditions.push({ isFavorite: dto.isFavorite });

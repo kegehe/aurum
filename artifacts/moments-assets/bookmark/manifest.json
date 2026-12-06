@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "aurum.asset.v1",
+  "slug": "moment-bookmark",
+  "name": "微交互 · 书签收藏",
+  "kind": "component",
+  "subtype": "micro-interaction",
+  "description": "Bookmark（书签收藏）：点击时书签图标先下沉 2px 再被「插」进卡片，图标由描边变实心，容器同时轻微收缩。先压后弹的顺序不能反，反了就是弹起来而不是插进去。",
+  "whenToUse": "需要「点击时书签图标先下沉 2px 再被「插」进卡片，图标由描边变实心，容器同时轻微收缩」这类反馈时；触发方式为 on-press，时长 700ms。",
+  "tags": [
+    "微交互",
+    "动效",
+    "Bookmark",
+    "收藏",
+    "按压",
+    "图标变形"
+  ],
+  "source": "import",
+  "preview": {
+    "entry": "preview/preview.tsx"
+  },
+  "files": [
+    {
+      "path": "files/bookmark.tsx",
+      "target": "components/moments/bookmark.tsx",
+      "type": "registry:ui",
+      "language": "tsx"
+    },
+    {
+      "path": "files/bookmark.css",
+      "target": "components/moments/bookmark.css",
+      "type": "registry:file",
+      "language": "css"
+    },
+    {
+      "path": "preview/preview.tsx",
+      "type": "asset:preview",
+      "language": "tsx"
+    }
+  ],
+  "states": [
+    "default",
+    "active"
+  ],
+  "parts": [
+    {
+      "id": "root",
+      "name": "书签收藏",
+      "selector": ".mo"
+    }
+  ],
+  "tokens": [],
+  "motion": {
+    "trigger": "on-press",
+    "duration": "700ms",
+    "easing": "cubic-bezier(0.34,1.56,0.64,1)",
+    "reducedMotion": "prefers-reduced-motion 下动画时长压到 1ms（见 moments.css 的 base region）"
+  },
+  "ai": {
+    "summary": "点击时书签图标先下沉 2px 再被「插」进卡片，图标由描边变实心，容器同时轻微收缩。先压后弹的顺序不能反，反了就是弹起来而不是插进去。",
+    "usage": "用于书签收藏这类微反馈；700ms / cubic-bezier(0.34,1.56,0.64,1)",
+    "examples": [
+      "<Bookmark />"
+    ],
+    "antiPatterns": [
+      "不要在同一屏里同时播放超过三条节奏不同的微交互"
+    ]
+  }
+}
