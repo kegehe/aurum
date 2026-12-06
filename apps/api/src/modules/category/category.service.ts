@@ -50,10 +50,4 @@ export class CategoryService {
     await this.categoryRepo.delete(id);
     return { id, deleted: true };
   }
-
-  /** 批量设置资源分类 */
-  async batchSetResourceCategory(resourceIds: string[], categoryId: string | null) {
-    const count = await this.categoryRepo.batchSetResourceCategory(resourceIds, categoryId);
-    return { resourceIds, categoryId, updated: count };
-  }
 }

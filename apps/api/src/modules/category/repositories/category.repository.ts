@@ -10,10 +10,6 @@ export type CategoryTreeItem = Category & {
 export class CategoryRepository {
   constructor(private readonly prisma: PrismaService) {}
 
-  findAll(): Promise<Category[]> {
-    return this.prisma.category.findMany({ orderBy: { sortOrder: 'asc' } });
-  }
-
   /**
    * 获取分类树（含子分类）
    */
@@ -54,11 +50,6 @@ export class CategoryRepository {
 
   findById(id: string): Promise<Category | null> {
     return this.prisma.category.findUnique({ where: { id } });
-  }
-
-  /** 获取分类下的资源数量 */
-  async resourceCount(id: string): Promise<number> {
-    return this.prisma.resource.count({ where: { categoryId: id, deletedAt: null } });
   }
 
   /** 获取所有分类的资源数量（一次 groupBy 查询，避免 N+1） */
@@ -151,17 +142,5 @@ export class CategoryRepository {
     // 子分类的 parentId 会被 SetNull
     // 资源的 categoryId 也会被 SetNull
     await this.prisma.category.delete({ where: { id } });
-  }
-
-  /** 批量更新资源的分类 */
-  async batchSetResourceCategory(
-    resourceIds: string[],
-    categoryId: string | null,
-  ): Promise<number> {
-    const result = await this.prisma.resource.updateMany({
-      where: { id: { in: resourceIds }, deletedAt: null },
-      data: { categoryId },
-    });
-    return result.count;
   }
 }

@@ -18,13 +18,6 @@ export class ResourceFileRepository {
     return client.resourceFile.create({ data });
   }
 
-  findByResourceId(resourceId: string): Promise<ResourceFile[]> {
-    return this.prisma.resourceFile.findMany({
-      where: { resourceId },
-      orderBy: { createdAt: 'asc' },
-    });
-  }
-
   findByResourceAndRole(
     resourceId: string,
     fileRole: string,
