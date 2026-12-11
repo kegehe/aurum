@@ -17,6 +17,9 @@ export class IngestionScheduler implements OnModuleInit, OnModuleDestroy {
   private staleRecoveryIntervalMs = 30_000;
   private healthCheckIntervalMs = 6 * 60 * 60 * 1000; // 6 hours
   private healthCheckBatchSize = 10;
+  /** 队列空闲时续排健康检查的最小间隔，用于排空 backlog 又不至于每轮询都查库 */
+  private healthCheckDrainIntervalMs = 30_000;
+  private nextHealthCheckDrainAt = 0;
   private autoSyncCheckIntervalMs = 60_000; // 每分钟检查一次自动同步到期
   private autoSyncBatchSize = 10;
   private retrySweepTimer: NodeJS.Timeout | null = null;
@@ -43,6 +46,9 @@ export class IngestionScheduler implements OnModuleInit, OnModuleDestroy {
       this.config.get<number>('ingestion.healthCheckIntervalMs') ?? this.healthCheckIntervalMs;
     this.healthCheckBatchSize =
       this.config.get<number>('ingestion.healthCheckBatchSize') ?? this.healthCheckBatchSize;
+    this.healthCheckDrainIntervalMs =
+      this.config.get<number>('ingestion.healthCheckDrainIntervalMs') ??
+      this.healthCheckDrainIntervalMs;
     this.autoSyncCheckIntervalMs =
       this.config.get<number>('ingestion.autoSyncCheckIntervalMs') ?? this.autoSyncCheckIntervalMs;
     this.autoSyncBatchSize =
@@ -85,12 +91,32 @@ export class IngestionScheduler implements OnModuleInit, OnModuleDestroy {
     if (this.running) return;
     this.running = true;
     try {
-      await this.ingestionService.runNextJob();
+      const processed = await this.ingestionService.runNextJob();
+      // 队列空闲时才续排健康检查：check_locator 与用户导入共用同一条 FIFO 队列，
+      // 一次性灌入整个 backlog 会把新导入排在几百个外链探测后面。
+      if (!processed) await this.drainHealthCheckBacklog();
     } catch (error) {
       this.logger.error(error instanceof Error ? error.message : String(error));
     } finally {
       this.running = false;
     }
+  }
+
+  /**
+   * 队列空闲时按批续排健康检查
+   *
+   * 固定 6 小时一轮、每轮 10 条远跟不上外链增长：一次同步导入 100 条资源就会
+   * 产生 200+ 个 locator（下载地址在创建时已标记检查过，预览/附加地址仍需首检），
+   * 排在后面的要等十几天才被首次探测。这里在摄入队列空闲时每隔
+   * healthCheckDrainIntervalMs 取下一批，几十分钟内即可排空 backlog；
+   * 队列忙（有导入/下载任务待跑）时让位，由 healthCheckIntervalMs 的定时轮次兜底。
+   */
+  private async drainHealthCheckBacklog() {
+    const now = Date.now();
+    if (now < this.nextHealthCheckDrainAt) return;
+    // 先记时间再排：排一批后队列会有活干，下一轮空闲不会重复轰炸数据库
+    this.nextHealthCheckDrainAt = now + this.healthCheckDrainIntervalMs;
+    await this.scheduleHealthChecks();
   }
 
   private async recoverStaleJobs() {

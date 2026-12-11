@@ -19,6 +19,7 @@ import {
   Sparkles,
   Tablet,
   Trash2,
+  RotateCcw,
   Wand2,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -210,6 +211,7 @@ export default function LibraryPage() {
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<AssetDetail | null>(null);
   const [preview, setPreview] = useState<AssetPreview | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const [viewport, setViewport] = useState<Viewport>('desktop');
   const [format, setFormat] = useState<CodeFormat>('react');
   const [exportData, setExportData] = useState<AssetExport | null>(null);
@@ -459,6 +461,7 @@ export default function LibraryPage() {
     selectSeq.current = seq;
     setBusy(true);
     setPreview(null);
+    setPreviewError(null);
     setExportData(null);
     setVersions([]);
     setDiff(null);
@@ -484,7 +487,11 @@ export default function LibraryPage() {
           }
         } catch (cause) {
           // 组件和动效预览失败时还能看色板；资产包没有这层退路。
-          if (detail.format === 'package') throw cause;
+          if (detail.format === 'package' && selectSeq.current === seq) {
+            setPreviewError(cause instanceof Error ? cause.message : '预览加载失败');
+            toast.error(cause instanceof Error ? cause.message : '预览加载失败');
+            return;
+          }
           if (selectSeq.current === seq) {
             toast.error(cause instanceof Error ? cause.message : '预览加载失败');
           }
@@ -498,6 +505,25 @@ export default function LibraryPage() {
       if (selectSeq.current === seq) setBusy(false);
     }
   }, []);
+
+  const retryPreview = useCallback(async () => {
+    if (!selected || selected.format !== 'package' || busy) return;
+    const seq = selectSeq.current;
+    setBusy(true);
+    setPreviewError(null);
+    try {
+      const result = await getAssetPreview(selected.id, { signal: assetPreviewSignal() });
+      if (selectSeq.current !== seq) return;
+      setPreview(result);
+    } catch (cause) {
+      if (selectSeq.current !== seq) return;
+      const message = cause instanceof Error ? cause.message : '预览加载失败';
+      setPreviewError(message);
+      toast.error(message);
+    } finally {
+      if (selectSeq.current === seq) setBusy(false);
+    }
+  }, [busy, selected]);
 
   const selectedId = selected?.id ?? null;
   const selectedFormat = selected?.format ?? null;
@@ -1068,6 +1094,21 @@ export default function LibraryPage() {
                         srcDoc={preview.html}
                         className="h-[420px] w-full bg-transparent"
                       />
+                    ) : showsLivePreview(selected) && previewError ? (
+                      <div className="flex h-[420px] flex-col items-center justify-center gap-3 p-8 text-center">
+                        <p className="text-sm font-medium">预览不可用</p>
+                        <p className="max-w-full break-words text-xs text-muted-foreground">{previewError}</p>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="gap-1.5"
+                          onClick={() => void retryPreview()}
+                          disabled={busy}
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          重试
+                        </Button>
+                      </div>
                     ) : showsLivePreview(selected) && (busy || selected.format === 'package') ? (
                       <Skeleton className="h-[420px] w-full" />
                     ) : selected.format === 'token' ? (

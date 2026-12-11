@@ -1,21 +1,5 @@
 'use client';
 
-import {
-  LayoutDashboard,
-  FolderOpen,
-  Upload,
-  Link as LinkIcon,
-  Download,
-  Cpu,
-  Trash2,
-  Wand2,
-  Library,
-  BarChart3,
-  Settings,
-  Sparkles,
-  Palette,
-  ShieldCheck,
-} from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
@@ -24,24 +8,8 @@ import { Separator } from '@/components/ui/separator';
 import { AurumMark } from '@/components/brand/aurum-mark';
 import { cn } from '@/lib/utils';
 import { NAV_ITEMS } from '@/lib/constants';
+import { NAV_ICON_MAP } from '@/lib/nav-icons';
 import { isNavItemActive } from '@/lib/nav';
-
-const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
-  LayoutDashboard,
-  FolderOpen,
-  Upload,
-  Link: LinkIcon,
-  Download,
-  Cpu,
-  Trash2,
-  Wand2,
-  Library,
-  BarChart3,
-  Settings,
-  Sparkles,
-  Palette,
-  ShieldCheck,
-};
 
 interface MobileSidebarProps {
   open: boolean;
@@ -74,7 +42,7 @@ export function MobileSidebar({ open, onClose }: MobileSidebarProps) {
               </h4>
               <nav className="flex flex-col gap-0.5">
                 {group.items.map((item) => {
-                  const IconComp = ICON_MAP[item.icon];
+                  const IconComp = NAV_ICON_MAP[item.icon];
                   const isActive = isNavItemActive(pathname, item.href);
                   const prefetch = () => {
                     if (!isActive) router.prefetch(item.href);
@@ -94,7 +62,7 @@ export function MobileSidebar({ open, onClose }: MobileSidebarProps) {
                           : 'text-sidebar-foreground hover:bg-sidebar-border',
                       )}
                     >
-                      {IconComp && <IconComp className="h-4 w-4" />}
+                      <IconComp className="h-4 w-4" />
                       <span>{item.label}</span>
                     </Link>
                   );

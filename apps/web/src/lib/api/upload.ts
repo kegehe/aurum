@@ -1,5 +1,15 @@
-import { upload, type UploadOptions } from '../api-client';
+import { get, upload, type UploadOptions } from '../api-client';
 import type { UploadResult, BatchUploadResult } from '../types';
+
+export interface UploadLimits {
+  maxFileSizeBytes: number;
+  /** 批量接口单批总大小上限（字节）；旧版后端不返回时前端不做预检，由服务端兜底 */
+  maxTotalSizeBytes?: number;
+}
+
+export function getUploadLimits(): Promise<UploadLimits> {
+  return get<UploadLimits>('/upload/limits');
+}
 
 /** 单文件上传 */
 export function uploadFile(

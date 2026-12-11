@@ -129,6 +129,9 @@ export function composeDesignGenerate(input: {
 /**
  * 一句话生成：不传类别。模型自己判断这是配色、组件还是动效，服务端把三种
  * 基底一起交给它；`themeDocumentId` 是给发布用的默认配色。
+ *
+ * `bootstrappedTheme` 只在库里一套可用配色都没有、服务端当场装上内置默认配色
+ * 时才有值——全新安装第一次点生成就是这种情况，页面要据此告诉用户多出了一套。
  */
 export function composeDesignAuto(input: {
   intent: string;
@@ -137,7 +140,11 @@ export function composeDesignAuto(input: {
   /** 资源库素材：服务端会把它作为组件的媒体区并锁定 media 字段。 */
   mediaResourceId?: string;
 }) {
-  return post<{ taskId: string; themeDocumentId: string }>('/design/compose/auto', input);
+  return post<{
+    taskId: string;
+    themeDocumentId: string;
+    bootstrappedTheme: { documentId: string; name: string } | null;
+  }>('/design/compose/auto', input);
 }
 
 /** 一键保存并发布。门禁不通过时不写库，直接返回实测比值。 */

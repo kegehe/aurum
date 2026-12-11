@@ -1,6 +1,8 @@
 import {
   BadRequestException,
   Controller,
+  Get,
+  Logger,
   Post,
   Req,
   UploadedFile,
@@ -12,11 +14,16 @@ import { diskStorage } from 'multer';
 import { extname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
+import { utimes } from 'node:fs/promises';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
-import { Request } from 'express';
+import type { Request } from 'express';
 import { UploadService } from './upload.service';
 import { UploadResourceDto } from './dto/upload-resource.dto';
+import {
+  registerActiveTempSession,
+  unregisterActiveTempSession,
+} from '../../common/utils/temp-upload-sessions';
 
 /**
  * 修复 Multer/busboy 对非 ASCII 文件名的 latin1 误解码
@@ -98,6 +105,194 @@ function getMaxFileSize(): number {
 }
 
 /**
+ * 批量接口单批总大小上限（字节）。
+ *
+ * UploadService.handleBatchUpload 按这个值拒绝整批，但那时文件已经全部写进临时目录；
+ * 前端拿到它才能在上传前拦截超限的批次。默认值与 configuration.ts / env.validation.ts 一致。
+ */
+function getMaxTotalSize(): number {
+  const mb = parseInt(process.env.MAX_UPLOAD_TOTAL_SIZE_MB || '5120', 10);
+  return mb * 1024 * 1024;
+}
+
+/**
+ * 活跃会话心跳间隔：取 TTL 的 1/3，限制在 1s ~ 30s。
+ *
+ * 目录 mtime 不随文件写入更新，API 进程必须主动 touch 会话目录，分进程部署时
+ * 清理 Worker 才能看到上传仍在进行。间隔要明显小于 TTL，避免恰好跨过清理时刻；
+ * 上限 30s 保证即使清理进程配置了更小（最小 60s）的 TTL 也不会误判过期。
+ */
+function getHeartbeatIntervalMs(): number {
+  const ttlSeconds = Number.parseInt(process.env.TEMP_FILE_TTL_SECONDS || '3600', 10);
+  const ttlMs = Number.isFinite(ttlSeconds) && ttlSeconds > 0 ? ttlSeconds * 1000 : 3_600_000;
+  return Math.max(1000, Math.min(30_000, Math.floor(ttlMs / 3)));
+}
+
+/**
+ * 响应关闭后继续保护会话的兜底时长。
+ *
+ * 正常情况下 handler 结束时（finally）会立即注销；这里覆盖请求没有走到 handler
+ * 就关闭的情况（如 body 传输中客户端断开、Multer 报错），给一点余量后释放。
+ */
+const SESSION_RELEASE_GRACE_MS = 5 * 60_000;
+
+/**
+ * 会话保护硬上限。
+ *
+ * 若客户端一直不关闭连接、handler 又卡死（存储/DB 挂起），res close 永不触发，
+ * 登记与心跳会让该目录被永久跳过。超过该上限强制释放，交还给 TTL 清理。
+ */
+const MAX_SESSION_LIFETIME_MS = 24 * 60 * 60_000;
+
+const sessionLogger = new Logger('UploadTempSession');
+
+interface RequestUploadSessions {
+  dirs: Set<string>;
+  heartbeat: NodeJS.Timeout;
+  /** handler 开始执行时调用：取消"没走到 handler"的兜底释放 */
+  beginHandler: () => void;
+  release: () => void;
+}
+
+/**
+ * 每个请求已登记的会话目录。
+ *
+ * 批量上传一个请求最多 20 个文件、各自一个会话目录；若每个目录都往 res 上挂
+ * close 监听，会超过 EventEmitter 默认的 10 个监听上限并触发内存泄漏告警。
+ * 因此每个请求只挂一个监听，响应关闭 + 宽限期结束后统一注销。
+ */
+const requestSessions = new WeakMap<Request, RequestUploadSessions>();
+
+/** 主动刷新会话目录 mtime：目录 mtime 不会因内部文件写入而更新 */
+function touchSessionDirs(
+  dirs: Set<string>,
+  onFailure: (dir: string, error: unknown) => void,
+): void {
+  const now = new Date();
+  for (const dir of dirs) {
+    // 目录可能已被删除；失败交给调用方（每请求最多告警一次）
+    void utimes(dir, now, now).catch((error: unknown) => onFailure(dir, error));
+  }
+}
+
+/**
+ * 会话目录保持登记到 handler 结束，清理任务据此跳过进行中的上传。
+ *
+ * 正常路径由 handler 的 finally 调 finishUploadRequest 立即注销；res close + 宽限期
+ * 只兜底请求没走到 handler 的情况（body 传输中断、Multer 报错）。handler 一旦开始，
+ * 无论响应何时关闭都等它结束后再释放。用 res 的 close 而不是 req 的 close：Node 的
+ * req 在请求体读完后就会触发 close，那时可能还在处理文件。
+ */
+function trackRequestTempSession(req: Request, sessionDir: string): void {
+  const response = req.res;
+  // 拿不到响应对象就无法判断请求何时结束；不登记，避免条目永久泄漏。
+  // 不能用 req 的 close 代替（见上）。
+  if (!response) return;
+
+  const existing = requestSessions.get(req);
+  if (existing) {
+    registerActiveTempSession(sessionDir);
+    existing.dirs.add(sessionDir);
+    return;
+  }
+
+  // 客户端可能在 destination 回调之前就断开，此时 close 已错过；登记会永久泄漏
+  if (response.destroyed) return;
+
+  registerActiveTempSession(sessionDir);
+  const dirs = new Set([sessionDir]);
+
+  let warnedTouchFailure = false;
+  const heartbeat = setInterval(
+    () =>
+      touchSessionDirs(dirs, (dir, error) => {
+        // 心跳失败会让分进程部署退化为只按 mtime 判断，必须能看见；每请求只报一次
+        if (warnedTouchFailure) return;
+        warnedTouchFailure = true;
+        const msg = error instanceof Error ? error.message : String(error);
+        sessionLogger.warn(`Failed to refresh temp session mtime for ${dir}: ${msg}`);
+      }),
+    getHeartbeatIntervalMs(),
+  );
+  heartbeat.unref();
+
+  let released = false;
+  let handlerStarted = false;
+  let graceTimer: NodeJS.Timeout | undefined;
+  const release = () => {
+    if (released) return;
+    released = true;
+    if (graceTimer) clearTimeout(graceTimer);
+    clearInterval(heartbeat);
+    clearTimeout(hardStop);
+    for (const dir of dirs) unregisterActiveTempSession(dir);
+    requestSessions.delete(req);
+  };
+  const beginHandler = () => {
+    handlerStarted = true;
+    // handler 会负责在结束时释放；取消"没走到 handler"的兜底定时器
+    if (graceTimer) {
+      clearTimeout(graceTimer);
+      graceTimer = undefined;
+    }
+  };
+  // 响应永不关闭且 handler 卡死时，不能永久占住目录
+  const hardStop = setTimeout(release, MAX_SESSION_LIFETIME_MS);
+  hardStop.unref();
+
+  requestSessions.set(req, { dirs, heartbeat, beginHandler, release });
+  response.once('close', () => {
+    // handler 已开始：由它的 finally 释放，处理再久也不能按宽限期截断；
+    // handler 已结束（released）时也无需再调度
+    if (released || handlerStarted) return;
+    graceTimer = setTimeout(release, SESSION_RELEASE_GRACE_MS);
+    graceTimer.unref();
+  });
+}
+
+/**
+ * handler 开始时调用，取消"请求没走到 handler"的兜底释放。
+ */
+function beginUploadRequest(req: Request): void {
+  requestSessions.get(req)?.beginHandler();
+}
+
+/**
+ * handler 结束（成功或失败）后立即注销该请求的会话目录。
+ *
+ * UploadService 返回时哈希与搬移都已完成，临时文件不再被需要；这比等 res close
+ * 更准确——客户端提前断开时 close 早就发生了，而处理可能还在继续。
+ */
+function finishUploadRequest(req: Request): void {
+  requestSessions.get(req)?.release();
+}
+
+/**
+ * Multer 临时存储：每次上传建独立会话目录，登记为活跃会话并周期性 touch。
+ *
+ * 注意：目录 mtime 不会随文件写入更新。单进程内由登记表保护；分进程部署时清理
+ * Worker 看不到登记表，因此还需要 touch 目录，让「最后活动时间」如实反映上传中。
+ * 否则慢速大文件上传超过 TEMP_FILE_TTL_SECONDS 后会被 TempCleanupCron 当成过期删除。
+ *
+ * 导出以便测试验证会话登记/注销接线（Nest 装饰器配置在类定义时求值，测试无法从
+ * 控制器实例取到它）。
+ */
+export function createTempDiskStorage() {
+  return diskStorage({
+    destination: (req, _file, cb) => {
+      const sessionDir = join(getStorageRoot(), 'temp', randomUUID());
+      mkdirSync(sessionDir, { recursive: true });
+      trackRequestTempSession(req, sessionDir);
+      cb(null, sessionDir);
+    },
+    filename: (_req, file, cb) => {
+      const ext = extname(file.originalname);
+      cb(null, `${randomUUID()}.tmp${ext}`);
+    },
+  });
+}
+
+/**
  * 从 multipart 请求的 req.body 提取并校验 UploadResourceDto
  *
  * 注意：multipart/form-data 请求下，@Body() 装饰器拿不到 multer 解析的文本字段
@@ -126,6 +321,11 @@ async function extractUploadDto(req: Request): Promise<UploadResourceDto> {
 export class UploadController {
   constructor(private readonly uploadService: UploadService) {}
 
+  @Get('limits')
+  getUploadLimits() {
+    return { maxFileSizeBytes: getMaxFileSize(), maxTotalSizeBytes: getMaxTotalSize() };
+  }
+
   /** 单文件上传 */
   @Post()
   @UseInterceptors(
@@ -135,26 +335,22 @@ export class UploadController {
         file.originalname = fixLatin1Filename(file.originalname);
         cb(null, true);
       },
-      storage: diskStorage({
-        destination: (_req, _file, cb) => {
-          const sessionDir = join(getStorageRoot(), 'temp', randomUUID());
-          mkdirSync(sessionDir, { recursive: true });
-          cb(null, sessionDir);
-        },
-        filename: (_req, file, cb) => {
-          const ext = extname(file.originalname);
-          cb(null, `${randomUUID()}.tmp${ext}`);
-        },
-      }),
+      storage: createTempDiskStorage(),
       limits: { fileSize: getMaxFileSize() },
     }),
   )
   async uploadFile(@UploadedFile() file: Express.Multer.File | undefined, @Req() req: Request) {
-    if (!file) {
-      throw new BadRequestException('No file uploaded (field name must be "file")');
+    beginUploadRequest(req);
+    try {
+      if (!file) {
+        throw new BadRequestException('No file uploaded (field name must be "file")');
+      }
+      const body = await extractUploadDto(req);
+      return await this.uploadService.handleUpload(file, body);
+    } finally {
+      // 处理结束即注销会话；close + 宽限期只兜底没走到 handler 的请求
+      finishUploadRequest(req);
     }
-    const body = await extractUploadDto(req);
-    return this.uploadService.handleUpload(file, body);
   }
 
   /** 批量上传 */
@@ -166,17 +362,7 @@ export class UploadController {
         file.originalname = fixLatin1Filename(file.originalname);
         cb(null, true);
       },
-      storage: diskStorage({
-        destination: (_req, _file, cb) => {
-          const sessionDir = join(getStorageRoot(), 'temp', randomUUID());
-          mkdirSync(sessionDir, { recursive: true });
-          cb(null, sessionDir);
-        },
-        filename: (_req, file, cb) => {
-          const ext = extname(file.originalname);
-          cb(null, `${randomUUID()}.tmp${ext}`);
-        },
-      }),
+      storage: createTempDiskStorage(),
       limits: { fileSize: getMaxFileSize() },
     }),
   )
@@ -184,10 +370,15 @@ export class UploadController {
     @UploadedFiles() files: Express.Multer.File[] | undefined,
     @Req() req: Request,
   ) {
-    if (!files || files.length === 0) {
-      throw new BadRequestException('No files uploaded (field name must be "files")');
+    beginUploadRequest(req);
+    try {
+      if (!files || files.length === 0) {
+        throw new BadRequestException('No files uploaded (field name must be "files")');
+      }
+      const body = await extractUploadDto(req);
+      return await this.uploadService.handleBatchUpload(files, body);
+    } finally {
+      finishUploadRequest(req);
     }
-    const body = await extractUploadDto(req);
-    return this.uploadService.handleBatchUpload(files, body);
   }
 }

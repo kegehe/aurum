@@ -1,45 +1,11 @@
 'use client';
 
-import {
-  LayoutDashboard,
-  FolderOpen,
-  Upload,
-  Link,
-  Download,
-  Cpu,
-  Trash2,
-  Globe,
-  Wand2,
-  Library,
-  BarChart3,
-  Settings,
-  Sparkles,
-  Palette,
-  ShieldCheck,
-} from 'lucide-react';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Separator } from '@/components/ui/separator';
 import { AurumMark } from '@/components/brand/aurum-mark';
 import { SidebarNavItem } from './sidebar-nav-item';
 import { NAV_ITEMS } from '@/lib/constants';
-
-const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
-  LayoutDashboard,
-  FolderOpen,
-  Upload,
-  Link,
-  Download,
-  Cpu,
-  Trash2,
-  Globe,
-  Wand2,
-  Library,
-  BarChart3,
-  Settings,
-  Sparkles,
-  Palette,
-  ShieldCheck,
-};
+import { NAV_ICON_MAP } from '@/lib/nav-icons';
 
 export function Sidebar() {
   return (
@@ -59,13 +25,13 @@ export function Sidebar() {
             </h4>
             <nav className="flex flex-col gap-0.5">
               {group.items.map((item) => {
-                const IconComp = ICON_MAP[item.icon];
+                const IconComp = NAV_ICON_MAP[item.icon];
                 return (
                   <SidebarNavItem
                     key={item.href}
                     href={item.href}
                     label={item.label}
-                    icon={IconComp ? <IconComp className="h-4 w-4" /> : null}
+                    icon={<IconComp className="h-4 w-4" />}
                   />
                 );
               })}

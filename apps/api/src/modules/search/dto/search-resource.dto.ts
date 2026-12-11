@@ -125,6 +125,7 @@ export class SearchResourceDto extends PaginationDto {
   categoryIds?: string[];
 
   @IsOptional()
+  @Type(() => String)
   @Transform(({ value }) => {
     if (value === 'true') return true;
     if (value === 'false') return false;
@@ -158,6 +159,7 @@ export class SearchResourceDto extends PaginationDto {
   // ==================== 布尔/枚举筛选 ====================
 
   @IsOptional()
+  @Type(() => String)
   @Transform(({ value }) => {
     if (value === 'true') return true;
     if (value === 'false') return false;
@@ -185,6 +187,7 @@ export class SearchResourceDto extends PaginationDto {
   duplicateOnly?: boolean;
 
   @IsOptional()
+  @Type(() => String)
   @Transform(({ value }) => {
     if (value === 'true') return true;
     if (value === 'false') return false;
@@ -195,6 +198,7 @@ export class SearchResourceDto extends PaginationDto {
 
   /** 仅返回回收站中的资源（deletedAt 非空） */
   @IsOptional()
+  @Type(() => String)
   @Transform(({ value }) => {
     if (value === 'true') return true;
     if (value === 'false') return false;

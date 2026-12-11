@@ -24,7 +24,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { uploadFile, uploadBatch } from '@/lib/api/upload';
+import { getUploadLimits, uploadFile, uploadBatch, type UploadLimits } from '@/lib/api/upload';
 import { createCategory, listCategories } from '@/lib/api/categories';
 import { formatBytes } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -202,9 +202,10 @@ export default function UploadPage() {
 
     uploadingRef.current = true;
     // 用队列行的稳定 id 而不是下标：上传期间用户仍可移除其它行，下标会整体前移
-    const targetIds = targets.map((item) => item.id);
-    const targetIdSet = new Set(targetIds);
-    const totalBytes = targets.reduce((sum, item) => sum + item.file.size, 0);
+    let uploadTargets = targets;
+    let targetIds: string[] = [];
+    let targetIdSet = new Set<string>();
+    let totalBytes = 0;
     const controller = new AbortController();
     abortRef.current = controller;
     // 已完成批次的字节数：批次内进度要加上它才是整轮进度
@@ -237,6 +238,77 @@ export default function UploadPage() {
 
     try {
       setUploading(true);
+      let limits: UploadLimits;
+      try {
+        limits = await getUploadLimits();
+        if (!Number.isFinite(limits.maxFileSizeBytes) || limits.maxFileSizeBytes <= 0) {
+          throw new Error('无法读取有效的文件大小上限');
+        }
+      } catch (e) {
+        const message = e instanceof Error ? e.message : '无法读取文件大小上限';
+        setQueue((prev) =>
+          prev.map((item) =>
+            targets.some((target) => target.id === item.id)
+              ? { ...item, status: 'error' as const, progress: undefined, error: message }
+              : item,
+          ),
+        );
+        toast.error(message);
+        return;
+      }
+      if (controller.signal.aborted) return;
+
+      const { maxFileSizeBytes } = limits;
+      // 后端没返回总上限（旧版本）时不做总大小预检，仍由服务端兜底。
+      const maxTotalSizeBytes =
+        typeof limits.maxTotalSizeBytes === 'number' &&
+        Number.isFinite(limits.maxTotalSizeBytes) &&
+        limits.maxTotalSizeBytes > 0
+          ? limits.maxTotalSizeBytes
+          : Number.POSITIVE_INFINITY;
+      const maxFileSizeMB = maxFileSizeBytes / (1024 * 1024);
+      const sizeLimitMessage = `超过大小上限（${maxFileSizeMB} MB）`;
+      const maxTotalSizeMB = maxTotalSizeBytes / (1024 * 1024);
+      const totalLimitMessage = `本批总大小超过上限（${maxTotalSizeMB} MB）`;
+
+      // 预检一：单个文件超限。
+      const oversizedTargets = targets.filter((item) => item.file.size > maxFileSizeBytes);
+      const withinFileLimit = targets.filter((item) => item.file.size <= maxFileSizeBytes);
+      // 预检二：批量接口按「每批最多 BATCH_UPLOAD_LIMIT 个文件」的总大小校验，
+      // 整批超限要等这一批全部传完才被拒。这里按同样的分批规则提前拦截，
+      // 超限批次里的文件全部标为失败，其余批次照常上传。
+      const overTotalTargets: QueueItem[] = [];
+      uploadTargets = [];
+      for (let i = 0; i < withinFileLimit.length; i += BATCH_UPLOAD_LIMIT) {
+        const batch = withinFileLimit.slice(i, i + BATCH_UPLOAD_LIMIT);
+        const batchBytes = batch.reduce((sum, item) => sum + item.file.size, 0);
+        if (batchBytes > maxTotalSizeBytes) overTotalTargets.push(...batch);
+        else uploadTargets.push(...batch);
+      }
+      const rejectedIds = new Map<string, string>();
+      oversizedTargets.forEach((item) => rejectedIds.set(item.id, sizeLimitMessage));
+      overTotalTargets.forEach((item) => rejectedIds.set(item.id, totalLimitMessage));
+      setQueue((prev) =>
+        prev.map((item) =>
+          rejectedIds.has(item.id)
+            ? {
+                ...item,
+                status: 'error' as const,
+                progress: undefined,
+                error: rejectedIds.get(item.id),
+              }
+            : item,
+        ),
+      );
+
+      if (uploadTargets.length === 0) {
+        toast.error(overTotalTargets.length > 0 ? totalLimitMessage : sizeLimitMessage);
+        return;
+      }
+
+      targetIds = uploadTargets.map((item) => item.id);
+      targetIdSet = new Set(targetIds);
+      totalBytes = uploadTargets.reduce((sum, item) => sum + item.file.size, 0);
       setRound({ loaded: 0, total: totalBytes, speed: 0 });
       speedSampleRef.current = { time: 0, loaded: 0, speed: 0 };
 
@@ -254,7 +326,7 @@ export default function UploadPage() {
       if (targets.length === 1) {
         // 单文件上传
         const id = targetIds[0];
-        const file = targets[0].file;
+        const file = uploadTargets[0].file;
         activeFiles = [{ id, offset: 0, size: file.size }];
         setQueue((prev) =>
           prev.map((item) =>
@@ -297,7 +369,7 @@ export default function UploadPage() {
         }
       } else {
         // 批量上传：每批最多 BATCH_UPLOAD_LIMIT 个文件，超出部分自动拆分成多批依次上传
-        const files = targets.map((item) => item.file);
+        const files = uploadTargets.map((item) => item.file);
         // 仅将本轮参与上传的文件标记为 uploading，已成功的保持原状
         setQueue((prev) =>
           prev.map((item) =>
@@ -308,13 +380,19 @@ export default function UploadPage() {
         );
 
         let successCount = 0;
-        let failCount = 0;
+        let failCount = oversizedTargets.length + overTotalTargets.length;
         let canceled = false;
         const resultsById = new Map<
           string,
           | { status: 'success'; result: UploadResult['resource'] }
           | { status: 'error'; error: string }
         >();
+        oversizedTargets.forEach((item) => {
+          resultsById.set(item.id, { status: 'error', error: sizeLimitMessage });
+        });
+        overTotalTargets.forEach((item) => {
+          resultsById.set(item.id, { status: 'error', error: totalLimitMessage });
+        });
 
         /**
          * 把已知结果写回队列。

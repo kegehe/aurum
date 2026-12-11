@@ -4,6 +4,7 @@ import {
   ConflictException,
   Inject,
   Injectable,
+  InternalServerErrorException,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
@@ -90,6 +91,21 @@ type AiAutoComposeInput = JsonRecord & {
   bases: JsonRecord;
   themeDocumentId: string;
   reference?: JsonRecord;
+};
+
+/**
+ * 一句话生成在库里一套可用配色都没有时，自动装上的内置配色。
+ *
+ * 选「靛蓝商务」是因为它是配色配方里最中性的一套：冷色主色配近黑正文，不管模型
+ * 最终挑的是组件、动效还是配色，套在它上面都不会显得突兀。
+ */
+const DEFAULT_THEME_RECIPE_ID = 'palette-indigo';
+
+/** 一套已发布、可以直接当基底用的配色。 */
+type PublishedTheme = {
+  id: string;
+  name: string;
+  currentPublishedVersionId: string | null;
 };
 
 @Injectable()
@@ -1179,8 +1195,8 @@ export class DesignService {
    * 与 `composeGenerate` 的差别是**没有 kind**：调用方不必先教用户区分"配色/
    * 组件/动效"。服务端把三种基底一起交给模型，由它挑最贴合意图的那一种。
    *
-   * 配色基底固定用内置靛蓝：主题类没有"最小骨架"（少一个 token 就不成体系），
-   * 而随便选一套已有主题会让模型以为那是用户的选择。
+   * 配色基底用库里最新的一套已发布主题，全新安装时现装内置靛蓝（见
+   * `installDefaultTheme`）：主题类没有"最小骨架"（少一个 token 就不成体系）。
    */
   async composeAuto(input: {
     intent: string;
@@ -1191,15 +1207,17 @@ export class DesignService {
     if (input.intent.trim().length < 2) throw new BadRequestException('请多描述一点你想要的效果');
     if (input.intent.length > 2_000)
       throw new BadRequestException('设计意图长度必须在 2 到 2000 个字符之间');
-    const theme = await this.prisma.designDocument.findFirst({
-      where: { kind: 'theme', status: 'published', currentPublishedVersionId: { not: null } },
-      orderBy: { updatedAt: 'desc' },
-      select: { id: true, currentPublishedVersionId: true },
-    });
-    if (!theme)
-      throw new BadRequestException(
-        '还没有可用的配色方案。先在高级模式里装一套内置配色，再回来一句话生成。',
-      );
+    // 这是给外行用的主入口：全新安装的库里一套配色都没有，不能要求他们先去高级
+    // 模式装一套。缺配色时直接用内置配方装上默认配色，再照常生成。
+    let theme = await this.findPublishedTheme();
+    let bootstrappedTheme: { documentId: string; name: string } | null = null;
+    if (!theme) {
+      const installed = await this.installDefaultTheme();
+      theme = installed.theme;
+      // 只有本次请求真的装了才告诉前端：并发的另一个请求已经装好时，本次并没有
+      // 写入任何东西，不该让用户以为多出了一套配色。
+      if (installed.created) bootstrappedTheme = { documentId: theme.id, name: theme.name };
+    }
 
     // 配色基底必须就是这套默认主题本身：三份基底共享同一套 token 词表，模型
     // 在组件里引用 {color.muted} 这类别名时才一定能解析到。此前用内置靛蓝当
@@ -1247,7 +1265,75 @@ export class DesignService {
         }),
       },
     });
-    return { taskId: task.id, themeDocumentId: theme.id };
+    return { taskId: task.id, themeDocumentId: theme.id, bootstrappedTheme };
+  }
+
+  /** 库里最新的一套已发布配色；一套都没有（或全被归档）时返回 null。 */
+  private async findPublishedTheme(): Promise<PublishedTheme | null> {
+    return this.prisma.designDocument.findFirst({
+      where: { kind: 'theme', status: 'published', currentPublishedVersionId: { not: null } },
+      orderBy: { updatedAt: 'desc' },
+      select: { id: true, name: true, currentPublishedVersionId: true },
+    });
+  }
+
+  /**
+   * 装上内置默认配色，供"库里一套可用配色都没有"时兜底。
+   *
+   * 走的是和高级模式「内置配色（点一下就装好）」完全相同的两步——配方编译、一键
+   * 发布——所以结构校验、对比度门禁、版本与依赖记录一条都不少；区别只是没人需要
+   * 去点那一下。发布是同步写库（`createDocument` 当场把 v1 设为正式版本），所以装完
+   * 立刻就能当基底用；封面渲染仍在后台任务里，不阻塞生成。
+   *
+   * slug 冲突分两种：并发的另一个请求刚装好（再查一次就有，直接用它，不重复写入），
+   * 或者同名的文档已经存在但不是可用配色（多半被归档了——归档是用户的明确意图，
+   * 不能复活它），这时换一个不冲突的标识装一套新的。
+   */
+  private async installDefaultTheme(): Promise<{ theme: PublishedTheme; created: boolean }> {
+    const recipe = findRecipe(DEFAULT_THEME_RECIPE_ID);
+    if (recipe?.kind !== 'theme') {
+      throw new InternalServerErrorException(`内置默认配色配方 ${DEFAULT_THEME_RECIPE_ID} 缺失`);
+    }
+    const composed = await this.composeRecipe({ recipeId: recipe.id });
+    const publish = (slug: string) =>
+      this.composeAndPublish({
+        name: recipe.name,
+        slug,
+        kind: 'theme',
+        content: composed.content,
+        summary: `内置配色：${recipe.blurb}`,
+      });
+
+    let result: Awaited<ReturnType<DesignService['composeAndPublish']>>;
+    try {
+      result = await publish(recipe.id);
+    } catch (error) {
+      // 新建文档的一键发布链里，409 只可能来自 slug 唯一约束：版本号、依赖记录都是
+      // 跟着新文档一起建的，草稿基准也刚取自当前正式版本，不会过期。
+      if (!(error instanceof ConflictException)) throw error;
+      const concurrent = await this.findPublishedTheme();
+      if (concurrent) return { theme: concurrent, created: false };
+      result = await publish(`${recipe.id}-${randomUUID().slice(0, 8)}`);
+    }
+    // 内置配方由 design-recipes.spec.ts 逐个对着门禁验过，走到这里还不通过只能是
+    // 配方或门禁本身坏了——这是服务端的问题，不能让用户去高级模式反复重试。
+    if (!result.published) {
+      throw new InternalServerErrorException(
+        `内置默认配色「${recipe.name}」没有通过发布门禁：${result.gate.errors.join('；')}`,
+      );
+    }
+    // 资产库里会多出一套没人点过的配色：留一行日志，方便日后回答"它从哪来的"。
+    this.logger.log(
+      `库里没有可用配色，已自动安装内置默认配色「${recipe.name}」（${result.documentId}）`,
+    );
+    return {
+      theme: {
+        id: result.documentId,
+        name: recipe.name,
+        currentPublishedVersionId: result.versionId,
+      },
+      created: true,
+    };
   }
 
   async getTask(taskId: string) {

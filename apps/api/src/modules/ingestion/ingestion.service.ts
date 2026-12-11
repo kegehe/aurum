@@ -1,4 +1,11 @@
-import { BadRequestException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
 import { IngestionJob } from '@prisma/client';
@@ -34,6 +41,7 @@ import { CivitaiConnector } from './connectors/civitai.connector';
 import { GitHubConnector } from './connectors/github.connector';
 import { FeedConnector } from './connectors/feed.connector';
 import { DirectDownloadConnector } from './connectors/direct-download.connector';
+import { retryableFetchErrorCode } from './connectors/fetch-error-codes';
 import { ResourceConnector, SyncOptions, SyncPage } from './connectors/resource-connector.interface';
 import { CreateLinkImportDto } from './dto/create-link-import.dto';
 import { QueryIngestionJobsDto } from './dto/query-ingestion-jobs.dto';
@@ -53,6 +61,13 @@ interface SyncSourceRequest {
 
 interface DownloadResourceRequest {
   resourceId: string;
+  manuallyReviewed?: boolean;
+}
+
+interface DownloadLedgerSource {
+  sourceId: string;
+  connectorType: string;
+  syncHistoryRevision: number;
 }
 
 interface CapturePageRequest {
@@ -64,6 +79,7 @@ interface DownloadJobControl {
   id: string;
   leaseToken: string;
   completeOnCommit?: boolean;
+  checkPolicy?: (tx?: Prisma.TransactionClient) => Promise<void>;
 }
 
 /** 批量镜像时单个资源被跳过的原因，供前端分类提示 */
@@ -102,6 +118,7 @@ const DOWNLOAD_TOTAL_TIMEOUT_MS = 180_000;
  * 实际间隔会按配置的 stale 超时 / 3 收缩（见 downloadRemoteFile）。
  */
 const JOB_HEARTBEAT_INTERVAL_MS = 5_000;
+const DOWNLOAD_JOB_STATUS_POLL_INTERVAL_MS = 5_000;
 /**
  * 手动下载任务因限速被延后后，给该来源保留的优先窗口（在槽位时间之上额外留出）。
  * 同步下载的等待循环会在这段时间内让出槽位，避免手动任务被同步的并发等待者饿死。
@@ -116,21 +133,6 @@ const SYNC_FETCH_RETRY_DELAYS_MS = [1_000, 3_000];
  * 不含证书错误、主动取消（AbortSignal.timeout）与 HTTP 4xx：
  * 这些重试也不会变好，反而把明确失败拖成长时间占用。
  */
-const RETRYABLE_FETCH_ERROR_CODES = new Set([
-  'UND_ERR_CONNECT_TIMEOUT',
-  'UND_ERR_HEADERS_TIMEOUT',
-  'UND_ERR_BODY_TIMEOUT',
-  'UND_ERR_SOCKET',
-  // 代理返回非 200（如 502 网关错误）时 undici 抛出的隧道中断。
-  // 用户主动取消是顶层 TimeoutError/AbortError，不会进入这个 TypeError 分支。
-  'UND_ERR_ABORTED',
-  'ECONNRESET',
-  'ECONNREFUSED',
-  'ETIMEDOUT',
-  'EPIPE',
-  'ENOTFOUND',
-  'EAI_AGAIN',
-]);
 /** 下载失败自动补漏的尝试上限（达到后不再自动重试，需手动触发） */
 const DOWNLOAD_RETRY_MAX_ATTEMPTS = 5;
 /** 补漏重试的指数退避基数与上限 */
@@ -157,6 +159,16 @@ const SNAPSHOT_MAX_BYTES = 2 * 1024 * 1024;
 
 class SyncJobCanceledError extends Error {}
 
+class SyncDownloadPolicyDeniedError extends Error {}
+
+class DownloadResourceUnavailableError extends BadRequestException {}
+
+class DownloadPolicyCheckError extends Error {
+  constructor(cause: unknown) {
+    super('Download policy check failed', { cause });
+  }
+}
+
 @Injectable()
 export class IngestionService {
   private readonly logger = new Logger(IngestionService.name);
@@ -166,6 +178,8 @@ export class IngestionService {
    * 都可能导致问题。任务已认领（processing + lease），由 touchJob 心跳保活。
    */
   private syncJobRunning = false;
+  /** Keep manual download concurrency bounded while downloads run outside the poll loop. */
+  private downloadJobRunning = false;
   /**
    * 按来源的下载速率槽。自动同步与手动/批量镜像共用同一份预算，
    * 避免两条链路各自按 rateLimitPerMinute 放行、叠加后超过来源限制。
@@ -183,6 +197,7 @@ export class IngestionService {
    * 同步等待循环在此期间让出槽位，让调度器重新认领的手动任务先下载。
    */
   private readonly manualDownloadPriorityUntil = new Map<string, number>();
+  private readonly activeDownloadCancellations = new Map<string, Set<() => void>>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -260,7 +275,9 @@ export class IngestionService {
     const activeJob = await this.jobRepo.findActiveByIdempotencyKey(job.idempotencyKey);
     if (activeJob && activeJob.id !== job.id) return activeJob;
     try {
-      const retried = await this.jobRepo.retryIfRetryable(id);
+      const retried = job.jobType === IngestionJobType.download_file && job.resourceId
+        ? await this.jobRepo.retryIfRetryable(id, undefined, job.resourceId)
+        : await this.jobRepo.retryIfRetryable(id);
       if (retried) return retried;
       const concurrentJob = await this.jobRepo.findActiveByIdempotencyKey(job.idempotencyKey);
       if (concurrentJob) return concurrentJob;
@@ -280,9 +297,16 @@ export class IngestionService {
     if (job.status !== IngestionJobStatus.pending && job.status !== IngestionJobStatus.processing) {
       throw new BadRequestException(`Cannot cancel an ${job.status} ingestion job`);
     }
-    if (!(await this.jobRepo.cancel(id))) {
+    const canceled =
+      job.jobType === IngestionJobType.sync_source && job.sourceId
+        ? await this.jobRepo.cancel(id, job.sourceId)
+        : job.jobType === IngestionJobType.download_file && job.resourceId
+          ? await this.jobRepo.cancel(id, undefined, job.resourceId)
+          : await this.jobRepo.cancel(id);
+    if (!canceled) {
       throw new BadRequestException('Ingestion job is no longer active');
     }
+    this.abortActiveDownloads(id);
     return this.getJob(id);
   }
 
@@ -314,29 +338,36 @@ export class IngestionService {
    * 不传则清空全部台账，但不改动任何来源的游标。
    */
   async clearSyncHistory(sourceId?: string) {
-    const result = await this.prisma.sourceItemLedger.deleteMany({
-      where: sourceId ? { sourceId } : {},
+    return this.prisma.$transaction(async (tx) => {
+      // Delete first so SQLite acquires its write lock before reading the source config.
+      const { count } = await tx.sourceItemLedger.deleteMany({ where: sourceId ? { sourceId } : {} });
+      await tx.source.updateMany({
+        where: sourceId ? { id: sourceId } : {},
+        data: { syncHistoryRevision: { increment: 1 } },
+      });
+      return {
+        deleted: count,
+        cursorReset: sourceId ? await this.resetSourceCursor(tx, sourceId) : false,
+      };
     });
-    // 只清台账不够：游标还停在旧位置时，那些条目根本不会再被翻到。
-    // 因此按来源清理时一并清空游标，让下次同步从头翻页（已下载的条目仍被台账跳过）。
-    const cursorReset = sourceId ? await this.resetSourceCursor(sourceId) : false;
-    return { deleted: result.count, cursorReset };
   }
 
   /** 清空来源 config 里的翻页游标；返回是否真的改动了配置 */
-  private async resetSourceCursor(sourceId: string): Promise<boolean> {
-    const source = await this.sourceRepo.findById(sourceId).catch(() => null);
+  private async resetSourceCursor(tx: Prisma.TransactionClient, sourceId: string): Promise<boolean> {
+    const source = await tx.source.findUnique({ where: { id: sourceId }, select: { config: true } });
     if (!source?.config) return false;
     let config: Record<string, unknown>;
     try {
-      config = JSON.parse(source.config) as Record<string, unknown>;
+      const parsed: unknown = JSON.parse(source.config);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+      config = parsed as Record<string, unknown>;
     } catch {
       // 配置损坏时不擅自覆盖，交给用户重新编辑来源
       return false;
     }
     if (!('cursor' in config)) return false;
     delete config.cursor;
-    await this.sourceRepo.update(sourceId, { config: JSON.stringify(config) });
+    await tx.source.update({ where: { id: sourceId }, data: { config: JSON.stringify(config) } });
     return true;
   }
 
@@ -402,7 +433,31 @@ export class IngestionService {
         return true;
       }
       if (job.jobType === IngestionJobType.download_file) {
-        await this.runDownloadResourceJob(job, leaseToken);
+        if (this.downloadJobRunning) {
+          const backoffMs = Math.max(this.pollIntervalMs() * 2, 5000);
+          try {
+            await this.jobRepo.release(job.id, leaseToken, backoffMs);
+          } catch (error) {
+            this.logger.warn(
+              `Failed to defer download job ${job.id}: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
+          }
+          return true;
+        }
+        this.downloadJobRunning = true;
+        void this.executeDownloadJob(job, leaseToken)
+          .catch((error) => {
+            this.logger.error(
+              `Unexpected error in background download job ${job.id}: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
+          })
+          .finally(() => {
+            this.downloadJobRunning = false;
+          });
         return true;
       }
       if (job.jobType === IngestionJobType.capture_page) {
@@ -444,16 +499,32 @@ export class IngestionService {
     try {
       await this.runSyncSourceJob(job, leaseToken);
     } catch (error) {
+      await this.failIngestionJob(job.id, leaseToken, error, job.sourceId ?? undefined);
+    }
+  }
+
+  /** Execute a claimed download in the background so other ingestion jobs can be polled. */
+  private async executeDownloadJob(job: IngestionJob, leaseToken: string): Promise<void> {
+    try {
+      await this.runDownloadResourceJob(job, leaseToken);
+    } catch (error) {
       await this.failIngestionJob(job.id, leaseToken, error);
     }
   }
 
   /** 标记摄入任务失败（共享失败处理：错误码分类 + lease 校验 + 日志） */
-  private async failIngestionJob(jobId: string, leaseToken: string, error: unknown): Promise<void> {
+  private async failIngestionJob(
+    jobId: string,
+    leaseToken: string,
+    error: unknown,
+    syncSourceId?: string,
+  ): Promise<void> {
     const message = this.describeError(error);
     const errorCode =
       error instanceof BadRequestException ? 'invalid_remote_resource' : 'import_failed';
-    const failed = await this.jobRepo.fail(jobId, leaseToken, errorCode, message);
+    const failed = syncSourceId
+      ? await this.jobRepo.fail(jobId, leaseToken, errorCode, message, syncSourceId)
+      : await this.jobRepo.fail(jobId, leaseToken, errorCode, message);
     if (failed) this.logger.warn(`Ingestion job ${jobId} failed: ${message}`);
     else this.logger.warn(`Ingestion job ${jobId} lost its lease before failure: ${message}`);
   }
@@ -573,6 +644,7 @@ export class IngestionService {
     sourceId: string | null | undefined,
     acquisitionMode: string,
     manuallyReviewed = false,
+    tx?: Prisma.TransactionClient,
   ): Promise<void> {
     if (
       acquisitionMode !== AcquisitionMode.mirror_file &&
@@ -583,7 +655,9 @@ export class IngestionService {
     if (!sourceId) {
       throw new BadRequestException('Download requires a source configuration');
     }
-    const source = await this.sourceRepo.findById(sourceId);
+    const source = tx
+      ? await tx.source.findUnique({ where: { id: sourceId } })
+      : await this.sourceRepo.findById(sourceId);
     if (!source) throw new NotFoundException(`Source ${sourceId} not found`);
     if (!source.enabled) throw new BadRequestException('Source is disabled');
     const allowedModes = source.allowedModes.split(',').map((m) => m.trim());
@@ -632,7 +706,7 @@ export class IngestionService {
     // Clicking "download locally" is the explicit manual review required by
     // metadata-only sources. The source's mirror_file policy is still enforced.
     await this.assertDownloadAllowed(resource.sourceId, AcquisitionMode.mirror_file, true);
-    return this.enqueueDownloadJob(resourceId, resource.sourceId, { resetAttempts: true });
+    return this.enqueueDownloadJob(resourceId, resource.sourceId, true);
   }
 
   /**
@@ -699,16 +773,22 @@ export class IngestionService {
    */
   async scheduleFailedDownloadRetries(batchSize = 20): Promise<number> {
     const now = new Date();
-    const candidates = await this.prisma.resource.findMany({
-      where: {
+    const eligible: Prisma.ResourceWhereInput = {
         acquisitionMode: AcquisitionMode.metadata_only,
         deletedAt: null,
         createdAt: { lte: new Date(now.getTime() - RETRY_SWEEP_MIN_AGE_MS) },
         files: { none: { fileRole: FileRole.original, variant: '' } },
+        ingestionJobs: {
+          none: {
+            jobType: IngestionJobType.download_file,
+            status: { in: [IngestionJobStatus.pending, IngestionJobStatus.processing] },
+          },
+        },
         locators: {
           some: {
             locatorType: LocatorType.download,
             lastError: { not: null },
+            automaticDownloadRetryPaused: false,
             downloadAttempts: { lt: DOWNLOAD_RETRY_MAX_ATTEMPTS },
             OR: [{ nextDownloadAttemptAt: null }, { nextDownloadAttemptAt: { lte: now } }],
           },
@@ -721,7 +801,9 @@ export class IngestionService {
           // 其他包含 "mirror_file" 的合法模式，因此不会误放行。
           allowedModes: { contains: AcquisitionMode.mirror_file },
         },
-      },
+    };
+    const candidates = await this.prisma.resource.findMany({
+      where: eligible,
       select: { id: true, sourceId: true },
       orderBy: { createdAt: 'asc' },
       take: batchSize,
@@ -730,8 +812,7 @@ export class IngestionService {
     let queued = 0;
     for (const candidate of candidates) {
       try {
-        await this.enqueueDownloadJob(candidate.id, candidate.sourceId);
-        queued += 1;
+        if (await this.enqueueDownloadJob(candidate.id, candidate.sourceId, false, eligible)) queued += 1;
       } catch (error) {
         this.logger.warn(
           `Failed to enqueue download retry for ${candidate.id}: ${error instanceof Error ? error.message : String(error)}`,
@@ -787,9 +868,9 @@ export class IngestionService {
     };
     const activeDownloadJob: Prisma.IngestionJobWhereInput = {
       jobType: IngestionJobType.download_file,
-      status: {
-        in: [IngestionJobStatus.pending, IngestionJobStatus.processing],
-      },
+      status: { in: [IngestionJobStatus.pending, IngestionJobStatus.processing] },
+      // 未审核的任务需要提交确认，不能直接计为本次人工重试已入队。
+      request: { endsWith: ',"manuallyReviewed":true}' },
     };
 
     const [total, policyEligible, alreadyQueued, candidates] = await Promise.all([
@@ -819,7 +900,7 @@ export class IngestionService {
     for (const candidate of candidates) {
       try {
         await this.assertDownloadAllowed(candidate.sourceId, AcquisitionMode.mirror_file, true);
-        await this.enqueueDownloadJob(candidate.id, candidate.sourceId, { resetAttempts: true });
+        await this.enqueueDownloadJob(candidate.id, candidate.sourceId, true);
         queued += 1;
       } catch (error) {
         skipped += 1;
@@ -835,37 +916,90 @@ export class IngestionService {
   private async enqueueDownloadJob(
     resourceId: string,
     sourceId: string | null,
-    options: { resetAttempts?: boolean } = {},
+    manuallyReviewed = false,
+    retryEligibility?: Prisma.ResourceWhereInput,
   ) {
-    if (options.resetAttempts) {
-      // 手动重试是用户的明确决定：清零自动补漏预算，失败后能重新走完整退避，
-      // 而不是卡在「已达到上限、nextDownloadAttemptAt = null」永远不再自动重试。
-      await this.prisma.resourceLocator.updateMany({
-        where: { resourceId, locatorType: LocatorType.download },
-        data: { downloadAttempts: 0, nextDownloadAttemptAt: null },
-      });
-    }
-    const request: DownloadResourceRequest = { resourceId };
+    const request: DownloadResourceRequest = { resourceId, manuallyReviewed };
+    const serializedRequest = JSON.stringify(request);
     const idempotencyKey = createHash('sha256')
       .update(`${IngestionJobType.download_file}:${resourceId}`)
       .digest('hex');
     const existing = await this.jobRepo.findActiveByIdempotencyKey(idempotencyKey);
-    if (existing) return existing;
+    if (existing) {
+      return retryEligibility
+        ? null
+        : this.reuseDownloadJob(existing, manuallyReviewed, serializedRequest, sourceId);
+    }
     try {
+      if (retryEligibility) {
+        return await this.jobRepo.createAutomaticDownloadRetry(
+          { sourceId: sourceId ?? undefined, resourceId, request: serializedRequest, idempotencyKey },
+          retryEligibility,
+        );
+      }
       return await this.jobRepo.create({
         sourceId: sourceId ?? undefined,
         resourceId,
         jobType: IngestionJobType.download_file,
-        request: JSON.stringify(request),
+        request: serializedRequest,
         idempotencyKey,
+        resetDownloadAttempts: manuallyReviewed,
       });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         const activeJob = await this.jobRepo.findActiveByIdempotencyKey(idempotencyKey);
-        if (activeJob) return activeJob;
+        if (activeJob) {
+          return retryEligibility
+            ? null
+            : this.reuseDownloadJob(activeJob, manuallyReviewed, serializedRequest, sourceId);
+        }
       }
       throw error;
     }
+  }
+
+  /**
+   * 手动点「下载到本地」时命中已有下载任务（幂等键只含 resourceId）。
+   *
+   * 任务还在 pending：把人工审核写进请求并重置重试计数。
+   * 任务已被 worker 认领（processing）：审核标记写不进去了。此时看来源策略——
+   * 不需要审核的来源，这条任务本来就在替用户下载，直接当作「已排队」返回；
+   * 需要审核的来源，任务执行时会因缺少审核被拒，必须报冲突让用户重试。
+   *
+   * sourceId 传资源当前所属来源：任务执行时按它做策略门禁，任务上记录的旧
+   * sourceId 可能已经过时。
+   */
+  private async reuseDownloadJob(
+    job: IngestionJob,
+    manuallyReviewed: boolean,
+    request: string,
+    sourceId: string | null,
+  ) {
+    if (!manuallyReviewed || this.parseDownloadResourceRequest(job.request).manuallyReviewed === true) {
+      return job;
+    }
+    if (await this.jobRepo.approvePendingDownload(job, request)) return { ...job, request };
+    const current = await this.jobRepo.findById(job.id);
+    if (current && this.parseDownloadResourceRequest(current.request).manuallyReviewed === true) {
+      return current;
+    }
+    if (current?.status === IngestionJobStatus.completed) return current;
+    if (current?.status === IngestionJobStatus.processing) {
+      let allowedWithoutReview = false;
+      try {
+        await this.assertDownloadAllowed(sourceId, AcquisitionMode.mirror_file, false);
+        allowedWithoutReview = true;
+      } catch (error) {
+        // 策略拒绝 = 没有审核标记就跑不成，保留冲突；其它异常照常抛出。
+        if (!(error instanceof BadRequestException) && !(error instanceof NotFoundException)) {
+          throw error;
+        }
+      }
+      if (allowedWithoutReview) return current;
+    }
+    throw new ConflictException(
+      'Manual approval was not recorded because the download job changed. Try again.',
+    );
   }
 
   /**
@@ -949,10 +1083,17 @@ export class IngestionService {
   /**
    * 创建来源同步任务
    *
-   * 校验来源存在、启用且支持同步操作，解析 Source.config 获取当前 cursor，
-   * 创建 sync_source 类型的 IngestionJob（幂等）。
+   * 校验来源存在、启用且支持同步操作，创建从最新内容开始的 sync_source 任务（幂等）。
+   *
+   * 同步按来源单飞：同一来源同时只允许一条同步链（排队或执行中的 sync_source 任务）。
+   * 已有活跃任务时直接复用它——无论本次调用是手动/定时同步（cursor 为 null）还是链上
+   * 续排（带下一页游标）：
+   * - 手动/定时同步：链跑到第 N 页时任务带的游标已不是 null，只按幂等键判重会另开
+   *   一条从第 1 页开始的链，把整个来源重复抓一遍；
+   * - 续排：只可能撞上「上一任务刚完成、续排还没建好」的窗口里新建的首任务，那条链
+   *   本来就会从第 1 页一路覆盖到结尾，此时再建续排只会多出一条并行的链。
    */
-  async createSourceSync(sourceId: string) {
+  async createSourceSync(sourceId: string, cursor: string | null = null) {
     const source = await this.sourceRepo.findById(sourceId);
     if (!source) throw new NotFoundException(`Source ${sourceId} not found`);
     if (!source.enabled) throw new BadRequestException('Source is disabled');
@@ -962,15 +1103,10 @@ export class IngestionService {
       );
     }
 
-    // Parse current config to get cursor
-    let config: Record<string, unknown> = {};
-    try {
-      config = source.config ? JSON.parse(source.config) : {};
-    } catch {
-      // Malformed config — treat as empty
-    }
-    const cursor = (config.cursor as string | undefined) ?? null;
+    const activeForSource = await this.jobRepo.findActiveSyncBySource(sourceId);
+    if (activeForSource) return activeForSource;
 
+    // Normal syncs scan the newest page. Continuation jobs carry the next page cursor.
     const request: SyncSourceRequest = { sourceId, cursor };
     const idempotencyKey = createHash('sha256')
       .update(`${IngestionJobType.sync_source}:${JSON.stringify(request)}`)
@@ -997,8 +1133,8 @@ export class IngestionService {
    * 定时自动同步调度：为"开启自动同步且到期"的来源创建 sync_source 任务。
    *
    * 到期判定：lastSyncedAt + autoSyncIntervalHours <= now；从未同步过的来源立即到期。
-   * createSourceSync 按 (sourceId, cursor) 幂等，同一轮扫描不会重复建任务；
-   * 同步本身由 syncJobRunning 单飞，不会并发下载。
+   * createSourceSync 按来源单飞：链式续排还没跑完的来源不会重复建任务（返回在跑的那个，
+   * 计入本轮 created）；同步本身由 syncJobRunning 单飞，不会并发下载。
    * 单个来源调度失败（如同步中被禁用）不影响其余来源。
    */
   async scheduleAutoSyncs(batchSize = 10): Promise<number> {
@@ -1090,7 +1226,15 @@ export class IngestionService {
       return;
     }
 
-    await this.assertDownloadAllowed(resource.sourceId, AcquisitionMode.mirror_file, true);
+    // 旧任务没有记录触发方式，只有持久化的显式确认才算通过人工审核。
+    const checkPolicy = (tx?: Prisma.TransactionClient) =>
+      this.assertDownloadAllowed(
+        resource.sourceId,
+        AcquisitionMode.mirror_file,
+        request.manuallyReviewed === true,
+        tx,
+      );
+    await checkPolicy();
     const locator = resource.locators.find((item) => item.locatorType === LocatorType.download);
     if (!locator) throw new BadRequestException('Resource has no downloadable source URL');
 
@@ -1141,7 +1285,11 @@ export class IngestionService {
     // 审核通过后手动下载；记账后即使日后彻底删除，也不会被同步重新下载。
     const ledger =
       locator.externalId && directorySource
-        ? { sourceId: resource.sourceId, connectorType: directorySource.sourceType }
+        ? {
+            sourceId: directorySource.id,
+            connectorType: directorySource.sourceType,
+            syncHistoryRevision: directorySource.syncHistoryRevision,
+          }
         : undefined;
 
     const result = await this.downloadRemoteFile(
@@ -1162,7 +1310,7 @@ export class IngestionService {
         externalCreatedAt: resource.externalCreatedAt,
         rawMetadata: {},
       },
-      { id: job.id, leaseToken, completeOnCommit: true },
+      { id: job.id, leaseToken, completeOnCommit: true, checkPolicy },
       directorySource?.downloadDirectory ?? null,
       ledger,
     );
@@ -1178,7 +1326,7 @@ export class IngestionService {
           : 'Failed to download the remote resource',
       );
     }
-    this.logger.log(`Mirrored remote resource ${resource.id}`);
+    if (result === 'downloaded') this.logger.log(`Mirrored remote resource ${resource.id}`);
   }
 
   /**
@@ -1513,9 +1661,11 @@ export class IngestionService {
    *
    * 流程：
    * 1. 从 Source.config 解析 filters / limit / maxPages
-   * 2. 调用 connector.sync() 逐页获取数据（最多 maxPages 页，页间用 cursor 续传）
+   * 2. 调用 connector.sync() 逐页获取数据（本任务最多 maxPages 页，页间用 cursor 续传；
+   *    起始游标取任务请求里的 cursor：手动/定时同步为 null，链式续排为上一页的 nextCursor）
    * 3. 逐条 upsertRemoteResource（按 externalId 去重）并下载原图文件（受控并发）
-   * 4. 将最终 nextCursor 写回 Source.config
+   * 4. 把 Source.config 里的 cursor 清成 null（旧版持久化游标不再用作起始位置），
+   *    本任务还有下一页时再排一个带 nextCursor 的续排任务，直到抓完
    * 5. 更新 Source.lastSyncedAt / lastSyncStatus / lastSyncError
    *
    * 下载失败只记录到 locator.lastError 并计数，不中断整页同步。
@@ -1542,7 +1692,7 @@ export class IngestionService {
     } catch {
       // Malformed config — treat as empty
     }
-    const filters: Record<string, unknown> = (config.filters ?? {}) as Record<string, unknown>;
+    const filters: Record<string, unknown> = { ...(config.filters as Record<string, unknown>) };
     // 顶层 sort/period/nsfw 作为 filters 的 fallback
     if (!filters.sort && config.sort) filters.sort = config.sort;
     if (!filters.period && config.period) filters.period = config.period;
@@ -1552,8 +1702,10 @@ export class IngestionService {
     // RSS 连接的 Feed 地址直接取来源的 baseUrl（站点的 feed 链接）
     if (!filters.feedUrl && source.baseUrl) filters.feedUrl = source.baseUrl;
 
-    // 每次同步最多连续抓取多少页（config.maxPages，默认 1），每页最多 limit 条。
+    // 单个任务最多连续抓取多少页（config.maxPages，默认 1），每页最多 limit 条。
     // 页间通过 cursor 续传，抓完的页数越多耗时越长（后台执行，任务心跳保持）。
+    // 注意这是「每个任务」的上限，不是「一次点击」的总量：任务结束时若还有下一页，
+    // 会再排一个续排任务接着抓，直到整个来源抓完。
     const maxPages = this.clampSyncMaxPages(config.maxPages);
     // 只接受有限数字；历史/手工编辑的 config 里可能是字符串，避免把 NaN 传给连接器
     const limit =
@@ -1582,7 +1734,9 @@ export class IngestionService {
     try {
       // 逐页拉取，直到达到页数上限或 API 没有下一页。
       // 注意首页 cursor 可能为 null（从头拉取），因此用 hasMore 标志而非 cursor 判空。
-      let cursor = request.cursor;
+      // 每轮同步从第一页开始，cursor 只在本任务的多页抓取过程中推进。
+      const startCursor: string | null = request.cursor ?? null;
+      let cursor: string | null = startCursor;
       let hasMore = true;
       let downloadedCount = 0;
       let skippedCount = 0;
@@ -1626,16 +1780,41 @@ export class IngestionService {
         totalItems = pageData.totalItems ?? totalItems;
         await saveProgress(true);
 
+        const feedUrl = pageData.items[0]?.rawMetadata?.feedUrl;
+        // Resolve one opaque identity per page before using item IDs in locators or logs.
+        const feed = connector.type === SourceType.rss && typeof feedUrl === 'string'
+          ? await this.prisma.rssFeedIdentity.upsert({
+              where: { url: feedUrl },
+              create: { url: feedUrl },
+              update: { url: feedUrl },
+              select: { id: true },
+            })
+          : null;
+        const items = connector.type === SourceType.rss
+          ? pageData.items.map((remote) => {
+              const { feedUrl: itemFeedUrl, ...rawMetadata } = remote.rawMetadata;
+              const feedLocatorUrl = typeof itemFeedUrl === 'string' ? itemFeedUrl : null;
+              return {
+                ...remote,
+                externalId: feed ? `${feed.id}:${remote.externalId}` : remote.externalId,
+                rawMetadata: feed ? { ...rawMetadata, feedIdentityId: feed.id } : rawMetadata,
+                additionalLocators: remote.additionalLocators?.filter(
+                  (locator) => locator.url !== feedLocatorUrl,
+                ),
+              };
+            })
+          : pageData.items;
+
         // 先批量查出本页哪些条目已经有预览定位器：存量补齐后，逐条 findFirst
         // 会变成每次同步都要重复付的固定开销。
         const previewReady = await this.findExternalIdsWithPreviewLocator(
-          pageData.items,
+          items,
           source.id,
           connector.type,
         );
 
         // 受控并发：同步 + 下载每条远端资源，单条失败不影响整页
-        await this.mapWithConcurrency(pageData.items, concurrency, async (remote) => {
+        await this.mapWithConcurrency(items, concurrency, async (remote) => {
           await this.assertSyncJobActive(job.id, leaseToken);
           await this.touchJob(job.id, leaseToken);
           const result = await this.syncRemoteWithDownload(
@@ -1666,31 +1845,6 @@ export class IngestionService {
         cursor = pageData.nextCursor;
       }
 
-      // Persist the final cursor and sync result back to Source.
-      // 同步期间用户可能编辑了来源（改筛选/数量/并发等）。为避免把用户的最新配置
-      // 覆盖掉，写回前重新读取当前 config：仅当与本同步启动时的一致时才合并 cursor，
-      // 否则保留用户的新配置（cursor 不写回，下次同步按新配置幂等续走）。
-      const latestSource = await this.sourceRepo.findById(source.id);
-      let latestConfig: Record<string, unknown> = {};
-      try {
-        latestConfig = latestSource?.config ? JSON.parse(latestSource.config) : {};
-      } catch {
-        // Malformed config — keep empty
-      }
-      const updatedConfig =
-        JSON.stringify(latestConfig) === JSON.stringify(config)
-          ? { ...config, cursor }
-          : latestConfig;
-      await this.sourceRepo.update(source.id, {
-        config: JSON.stringify(updatedConfig),
-      });
-      await this.sourceRepo.updateSyncResult(source.id, {
-        lastSyncedAt: new Date(),
-        lastSyncStatus: 'completed',
-        lastSyncError: null,
-      });
-
-      // Complete the job
       const completed = await this.jobRepo.complete(
         job.id,
         leaseToken,
@@ -1703,38 +1857,48 @@ export class IngestionService {
           failedCount,
           skippedCount,
           nextCursor: cursor,
+          // 是否还有下一页（= 下面会不会排续排）。nextCursor 非空并不等价：
+          // 连接器没推进游标时 nextCursor 仍是非空值，但不会续排。
+          hasMore,
           totalItems,
         }),
+        {
+          sourceId: source.id,
+          config: source.config,
+          sourceType: source.sourceType,
+          baseUrl: source.baseUrl,
+          syncHistoryRevision: source.syncHistoryRevision,
+          // 清理旧版持久化游标，避免它被误认为下一轮的起始位置。
+          nextConfig: JSON.stringify({ ...config, cursor: null }),
+        },
       );
 
       if (completed) {
         this.logger.log(
-          `Synced ${pagesProcessed} page(s), ${itemsProcessed} item(s) (${downloadedCount} downloaded, ${failedCount} failed, ${skippedCount} skipped) from ${source.name} (cursor: ${request.cursor ?? 'initial'} -> ${cursor ?? 'end'})`,
+          `Synced ${pagesProcessed} page(s), ${itemsProcessed} item(s) (${downloadedCount} downloaded, ${failedCount} failed, ${skippedCount} skipped) from ${source.name} (cursor: ${startCursor ?? 'initial'} -> ${cursor ?? 'end'})`,
         );
+        if (hasMore && cursor) {
+          const nextConfig = JSON.stringify({ ...config, cursor: null });
+          try {
+            const latestSource = await this.sourceRepo.findById(source.id);
+            const sourceUnchanged =
+              latestSource?.enabled &&
+              latestSource.sourceType === source.sourceType &&
+              latestSource.baseUrl === source.baseUrl &&
+              latestSource.config === nextConfig &&
+              latestSource.syncHistoryRevision === source.syncHistoryRevision;
+            if (sourceUnchanged) await this.createSourceSync(source.id, cursor);
+          } catch (error) {
+            this.logger.warn(
+              `Failed to queue sync continuation for ${source.id}: ${this.describeError(error)}`,
+            );
+          }
+        }
       } else {
         this.logger.warn(`Ingestion job ${job.id} lost its lease before completion`);
       }
     } catch (error) {
-      if (error instanceof SyncJobCanceledError) {
-        await this.sourceRepo
-          .updateSyncResult(source.id, {
-            lastSyncedAt: new Date(),
-            lastSyncStatus: 'canceled',
-            lastSyncError: null,
-          })
-          .catch(() => undefined);
-        return;
-      }
-      const message = this.describeError(error);
-      // 同步整体失败时，把失败原因写到来源上供 UI 展示
-      await this.sourceRepo
-        .updateSyncResult(source.id, {
-          lastSyncedAt: new Date(),
-          lastSyncStatus: 'failed',
-          lastSyncError: message,
-        })
-        .catch(() => undefined);
-      throw error; // 交给 runNextJob 将任务标记为 failed
+      if (!(error instanceof SyncJobCanceledError)) throw error;
     }
   }
 
@@ -1776,14 +1940,7 @@ export class IngestionService {
 
   /** 是否为值得重试的连接级错误（undici 的 fetch 把底层原因放在 cause 链里） */
   private isRetryableFetchError(error: unknown): boolean {
-    if (!(error instanceof TypeError) || error.message !== 'fetch failed') return false;
-    let current: unknown = error;
-    for (let depth = 0; current instanceof Error && depth < 5; depth++) {
-      const code = (current as { code?: unknown }).code;
-      if (typeof code === 'string' && RETRYABLE_FETCH_ERROR_CODES.has(code)) return true;
-      current = (current as { cause?: unknown }).cause;
-    }
-    return false;
+    return retryableFetchErrorCode(error) !== undefined;
   }
 
   /**
@@ -1810,11 +1967,19 @@ export class IngestionService {
     return parts.join(': ') || 'Unknown error';
   }
 
+  private remoteUrlForLog(rawUrl: string): string {
+    try {
+      return new URL(rawUrl).origin;
+    } catch {
+      return '[invalid URL]';
+    }
+  }
+
   /**
    * 同步单条远端资源并下载原图
    *
    * - 台账已记「下载过」→ skipped（资源被彻底删除后依然生效，见 SourceItemLedger）
-   * - 需要人工审核的来源：只记录元数据，不自动下载文件
+   * - 来源策略禁止自动镜像：只记录元数据
    * - 已存在且有原文件 → skipped
    * - 已存在但无原文件（上次下载失败）→ 重试下载
    * - 新建资源 → 下载原图
@@ -1824,9 +1989,9 @@ export class IngestionService {
     source: {
       id: string;
       name: string;
-      requiresReview?: boolean;
       downloadDirectory?: string | null;
       downloadCategoryId?: string | null;
+      syncHistoryRevision: number;
     },
     ingestionJobId: string,
     leaseToken: string,
@@ -1855,13 +2020,41 @@ export class IngestionService {
       );
       if (!upserted) return 'skipped';
 
-      // 需要人工审核的来源：仅保留元数据，不触发自动下载
-      if (source.requiresReview) return 'skipped';
       // 已存在且有原文件 → 跳过
       if (!upserted.isNew && (await this.resourceHasOriginalFile(upserted.resourceId))) {
         return 'skipped';
       }
 
+      const checkPolicy = async (tx?: Prisma.TransactionClient) => {
+        const paused = await (tx ?? this.prisma).resourceLocator.findMany({
+          where: {
+            resourceId: upserted.resourceId,
+            locatorType: LocatorType.download,
+            automaticDownloadRetryPaused: true,
+          },
+          select: { id: true },
+          take: 1,
+        });
+        if (paused.length) throw new SyncDownloadPolicyDeniedError('Automatic download is paused');
+        try {
+          await this.assertDownloadAllowed(source.id, AcquisitionMode.mirror_file, false, tx);
+          // 全局去重可能复用其它来源的资源，镜像也必须满足所属来源的策略。
+          if (upserted.resourceSourceId !== source.id) {
+            await this.assertDownloadAllowed(
+              upserted.resourceSourceId,
+              AcquisitionMode.mirror_file,
+              false,
+              tx,
+            );
+          }
+        } catch (error) {
+          if (error instanceof BadRequestException || error instanceof NotFoundException) {
+            throw new SyncDownloadPolicyDeniedError(error.message);
+          }
+          throw error;
+        }
+      };
+      await checkPolicy();
       await waitForDownloadSlot();
       return await this.downloadRemoteFile(
         upserted.resourceId,
@@ -1870,12 +2063,19 @@ export class IngestionService {
         {
           id: ingestionJobId,
           leaseToken,
+          checkPolicy,
         },
         source.downloadDirectory,
-        { sourceId: source.id, connectorType },
+        { sourceId: source.id, connectorType, syncHistoryRevision: source.syncHistoryRevision },
       );
     } catch (error) {
       if (error instanceof SyncJobCanceledError) throw error;
+      if (
+        error instanceof SyncDownloadPolicyDeniedError ||
+        error instanceof DownloadResourceUnavailableError
+      ) {
+        return 'skipped';
+      }
       this.logger.warn(
         `Failed to sync resource ${remote.externalId}: ${error instanceof Error ? error.message : String(error)}`,
       );
@@ -1897,35 +2097,69 @@ export class IngestionService {
     remote: import('./connectors/resource-connector.interface').RemoteResource,
     jobControl?: DownloadJobControl,
     downloadDirectory?: string | null,
-    ledger?: { sourceId: string | null; connectorType: string },
-  ): Promise<'downloaded' | 'failed'> {
+    ledger?: DownloadLedgerSource,
+  ): Promise<'downloaded' | 'failed' | 'skipped'> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), DOWNLOAD_TOTAL_TIMEOUT_MS);
     let canceled = false;
+    const cancelActiveDownload = () => {
+      canceled = true;
+      controller.abort();
+    };
+    const unregisterCancellation = jobControl
+      ? this.registerActiveDownloadCancellation(jobControl.id, cancelActiveDownload)
+      : null;
     // 心跳间隔跟随 stale 超时配置：默认 60s 时取 5s；配置被调小时（或非法值）
     // 也不能让心跳失效，否则长下载又会被 stale 恢复中途重置。
     const heartbeatIntervalMs = this.resolveJobHeartbeatIntervalMs();
+    const cancellationPollIntervalMs = Math.min(
+      DOWNLOAD_JOB_STATUS_POLL_INTERVAL_MS,
+      heartbeatIntervalMs,
+    );
     // 任务刚被认领时 startedAt 已是新的，不需要立刻再写一次心跳
     let lastHeartbeatAt = Date.now();
-    const assertJobActive = async () => {
+    let lastStatusCheckAt: number | null = null;
+    let statusCheck: Promise<void> | null = null;
+    const assertJobActive = async (forceStatusCheck = false) => {
       if (!jobControl) return;
+      if (canceled) throw new SyncJobCanceledError();
       const now = Date.now();
       if (now - lastHeartbeatAt >= heartbeatIntervalMs) {
         lastHeartbeatAt = now;
-        // 心跳失败不直接中断下载：若任务确实被取消/重置，紧接着的
-        // assertSyncJobActive 会抛 SyncJobCanceledError，下载仍会停止。
-        await this.touchJob(jobControl.id, jobControl.leaseToken).catch((error) => {
+        const heartbeatActive = await this.touchJob(jobControl.id, jobControl.leaseToken).catch((error) => {
           this.logger.warn(
             `Failed to heartbeat download job ${jobControl.id}: ${
               error instanceof Error ? error.message : String(error)
             }`,
           );
+          return null;
         });
+        if (heartbeatActive === false) {
+          cancelActiveDownload();
+          throw new SyncJobCanceledError();
+        }
+        if (heartbeatActive) lastStatusCheckAt = Date.now();
       }
-      await this.assertSyncJobActive(jobControl.id, jobControl.leaseToken);
+      if (statusCheck) {
+        await statusCheck;
+        if (!forceStatusCheck) return;
+      }
+      if (
+        !forceStatusCheck &&
+        lastStatusCheckAt !== null &&
+        now - lastStatusCheckAt < DOWNLOAD_JOB_STATUS_POLL_INTERVAL_MS
+      ) {
+        return;
+      }
+      lastStatusCheckAt = Date.now();
+      statusCheck = this.assertSyncJobActive(jobControl.id, jobControl.leaseToken);
+      try {
+        await statusCheck;
+      } finally {
+        statusCheck = null;
+      }
     };
-    // 每 500ms 探测一次任务是否已取消：取消时立即中止 fetch，
-    // 否则要等到下一次读流才会发现。
+    // 本进程的取消请求会直接中止下载；此轮询用于发现其它进程发起的取消。
     const cancellationPoll = jobControl
       ? setInterval(() => {
           void assertJobActive().catch((error) => {
@@ -1934,7 +2168,7 @@ export class IngestionService {
               controller.abort();
             }
           });
-        }, 500)
+        }, cancellationPollIntervalMs)
       : null;
 
     try {
@@ -1942,6 +2176,8 @@ export class IngestionService {
       // 事务失败 / 取消 / 准备重试时必须回收，否则会留下没有 resource_files 引用的孤儿文件。
       let downloadedStorageKey: string | null = null;
       for (let attempt = 0; ; attempt += 1) {
+        await jobControl?.checkPolicy?.();
+        await assertJobActive();
         try {
           const downloaded = await this.directDownload.download({
             url: remote.url,
@@ -1954,7 +2190,7 @@ export class IngestionService {
           downloadedStorageKey = downloaded.storageKey;
           // 下载期间（尤其是落盘阶段）可能已被取消：返回后立即再确认一次，
           // 此时对象已写入，取消/异常由下面的 catch 按引用情况回收。
-          await assertJobActive();
+          await assertJobActive(true);
 
           // 事务：更新资源元数据 + 建原文件记录 + 更新 locator + 按 sha256 查重
           const commit = await this.commitDownloadedFile({
@@ -1969,24 +2205,19 @@ export class IngestionService {
             storageKey: downloaded.storageKey,
             originalFilename: this.remoteOriginalFilename(
               remote.url,
-              remote.externalId,
+              typeof remote.rawMetadata?.feedItemId === 'string'
+                ? remote.rawMetadata.feedItemId
+                : remote.externalId,
               downloaded.extension,
             ),
             ledger: ledger ? { ...ledger, externalId: remote.externalId } : undefined,
-            completion: jobControl?.completeOnCommit
-              ? {
-                  id: jobControl.id,
-                  leaseToken: jobControl.leaseToken,
-                  resourceId,
-                  result: JSON.stringify({ status: 'downloaded' }),
-                }
-              : undefined,
+            jobControl,
           });
 
-          // 并发同步已创建同一条 resourceFile 时事务会继续提交（P2002 忽略），
-          // 但本次写入的 key 可能因下载目录不同而没有被任何记录引用，需按引用情况回收。
+          // 另一个下载已持有原文件记录，按引用情况回收本次写入的对象。
           if (commit.fileAlreadyExisted) {
             await this.deleteStorageKeyIfUnreferenced(downloaded.storageKey);
+            return 'skipped';
           }
           // 事务已提交：对象现在归数据库记录所有，后续失败不再回滚存储。
           downloadedStorageKey = null;
@@ -2009,17 +2240,25 @@ export class IngestionService {
           if (canceled || error instanceof SyncJobCanceledError) {
             throw new SyncJobCanceledError();
           }
+          if (error instanceof DownloadPolicyCheckError) throw error.cause;
+          if (error instanceof DownloadResourceUnavailableError) throw error;
           const message = error instanceof Error ? error.message : String(error);
           const canRetryInline =
             attempt < INLINE_DOWNLOAD_RETRY_DELAYS_MS.length &&
             this.isTransientDownloadError(message);
           if (!canRetryInline) {
-            this.logger.warn(`Download ${remote.externalId} (${remote.url}) failed: ${message}`);
-            await this.markLocatorError(locatorId, message).catch(() => undefined);
+            await this.markLocatorError(locatorId, message, jobControl).catch((writeError) => {
+              if (writeError instanceof SyncJobCanceledError) throw writeError;
+              this.logger.warn(`Failed to record download error: ${this.describeError(writeError)}`);
+            });
+            this.logger.warn(
+              `Download ${remote.externalId} (${this.remoteUrlForLog(remote.url)}) failed: ${message}`,
+            );
             return 'failed';
           }
+          await assertJobActive();
           this.logger.warn(
-            `Download ${remote.externalId} (${remote.url}) failed on attempt ${attempt + 1}, retrying: ${message}`,
+            `Download ${remote.externalId} (${this.remoteUrlForLog(remote.url)}) failed on attempt ${attempt + 1}, retrying: ${message}`,
           );
           await this.sleep(INLINE_DOWNLOAD_RETRY_DELAYS_MS[attempt]);
           await assertJobActive();
@@ -2028,6 +2267,7 @@ export class IngestionService {
     } finally {
       clearTimeout(timeout);
       if (cancellationPoll) clearInterval(cancellationPoll);
+      unregisterCancellation?.();
     }
   }
 
@@ -2061,19 +2301,70 @@ export class IngestionService {
     sizeBytes: bigint;
     storageKey: string;
     originalFilename: string;
+    jobControl?: DownloadJobControl;
     /** 下载成功后在台账里记一笔，保证删除资源后不再重复下载 */
-    ledger?: { sourceId: string | null; connectorType: string; externalId: string };
-    completion?: {
-      id: string;
-      leaseToken: string;
-      resourceId: string;
-      result: string;
-    };
+    ledger?: DownloadLedgerSource & { externalId: string };
   }): Promise<{ fileAlreadyExisted: boolean }> {
     // 并发同步已经建过原文件记录时不会报错，但本次写入的存储对象可能因此没有被引用，
     // 由调用方据此决定是否回收。
-    let fileAlreadyExisted = false;
-    await this.prisma.$transaction(async (tx) => {
+    return this.prisma.$transaction(async (tx) => {
+      const job = args.jobControl;
+      const lease = job && { id: job.id, status: IngestionJobStatus.processing, leaseToken: job.leaseToken };
+      if (job && !job.completeOnCommit) await this.assertDownloadLeaseForWrite(tx, job);
+      try {
+        await job?.checkPolicy?.(tx);
+      } catch (error) {
+        throw new DownloadPolicyCheckError(error);
+      }
+      const resource = await tx.resource.findUnique({
+        where: { id: args.resourceId },
+        select: { deletedAt: true },
+      });
+      if (!resource || resource.deletedAt) {
+        throw new DownloadResourceUnavailableError('Cannot download a deleted resource');
+      }
+      const complete = async (status: 'downloaded' | 'already_downloaded') => {
+        if (!lease || !job?.completeOnCommit) return;
+        const completed = await tx.ingestionJob.updateMany({
+          where: lease,
+          data: {
+            status: IngestionJobStatus.completed,
+            leaseToken: null,
+            resourceId: args.resourceId,
+            result: JSON.stringify({ status }),
+            finishedAt: new Date(),
+          },
+        });
+        if (completed.count !== 1) throw new SyncJobCanceledError();
+      };
+
+      // Claim the original before updating metadata for its content.
+      const fileKey = { resourceId: args.resourceId, fileRole: FileRole.original, variant: '' };
+      try {
+        await tx.resourceFile.create({
+          data: {
+            ...fileKey,
+            storagePath: args.storageKey,
+            mimeType: args.mimeType,
+            extension: args.extension,
+            sizeBytes: args.sizeBytes,
+            width: args.remote.width ?? undefined,
+            height: args.remote.height ?? undefined,
+          },
+        });
+      } catch (error) {
+        if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002') {
+          throw error;
+        }
+        const original = await tx.resourceFile.findUnique({
+          where: { resourceId_fileRole_variant: fileKey },
+          select: { id: true },
+        });
+        if (!original) throw error;
+        await complete('already_downloaded');
+        return { fileAlreadyExisted: true };
+      }
+
       const duplicate = await tx.resource.findFirst({
         where: { sha256: args.sha256, deletedAt: null },
         select: { id: true },
@@ -2094,32 +2385,18 @@ export class IngestionService {
         },
       });
 
-      await tx.resourceFile
-        .create({
-          data: {
-            resourceId: args.resourceId,
-            fileRole: FileRole.original,
-            variant: '',
-            storagePath: args.storageKey,
-            mimeType: args.mimeType,
-            extension: args.extension,
-            sizeBytes: args.sizeBytes,
-            width: args.remote.width ?? undefined,
-            height: args.remote.height ?? undefined,
-          },
-        })
-        .catch((error) => {
-          // 并发同步已创建该原文件记录（唯一约束 resourceId+fileRole+variant）→ 视为已下载，继续
-          if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-            fileAlreadyExisted = true;
-            return;
-          }
-          throw error;
-        });
-
-      // 台账与文件记录同事务落库：要么「文件 + 已下载记录」都在，要么都不在，
-      // 不会出现文件已落盘但台账缺失、删除后又重复下载的情况。
-      if (args.ledger) {
+      const ledgerSource =
+        args.ledger &&
+        (await tx.source.findUnique({
+          where: { id: args.ledger.sourceId },
+          select: { syncHistoryRevision: true },
+        }));
+      // An in-flight download can keep its file after a reset, but cannot restore the cleared history.
+      if (
+        args.ledger &&
+        ledgerSource &&
+        ledgerSource.syncHistoryRevision === args.ledger.syncHistoryRevision
+      ) {
         await tx.sourceItemLedger.upsert({
           where: {
             connectorType_externalId: {
@@ -2159,32 +2436,15 @@ export class IngestionService {
         });
       }
 
-      if (args.completion) {
-        const completed = await tx.ingestionJob.updateMany({
-          where: {
-            id: args.completion.id,
-            status: IngestionJobStatus.processing,
-            leaseToken: args.completion.leaseToken,
-          },
-          data: {
-            status: IngestionJobStatus.completed,
-            leaseToken: null,
-            resourceId: args.completion.resourceId,
-            result: args.completion.result,
-            finishedAt: new Date(),
-          },
-        });
-        if (completed.count !== 1) throw new SyncJobCanceledError();
-      }
+      await complete('downloaded');
+      return { fileAlreadyExisted: false };
     });
-    return { fileAlreadyExisted };
   }
 
   /**
    * 存储写入早于数据库事务，失败路径需要兜底回收本次写入的对象。
    *
-   * 上传/下载的 key 都按内容哈希生成，同一份文件可能被多条资源共用（例如重复上传、
-   * 相同快照、带不同下载目录的同步）。删除前必须确认没有任何 resource_files 引用，
+   * 历史记录和快照仍可能共享存储路径。删除前必须确认没有任何 resource_files 引用，
    * 否则会连带删掉别的资源的原文件。引用查询本身失败时保守保留——宁可留下孤儿，
    * 也不能误删；残留对象可由一致性检查（ConsistencyService）列出并处理。
    */
@@ -2214,23 +2474,39 @@ export class IngestionService {
    * 指数退避 30m、1h、2h、4h…（上限 24h）；到 DOWNLOAD_RETRY_MAX_ATTEMPTS 后
    * 不再自动排期，只能由用户手动重试（手动重试会把计数清零）。
    */
-  private async markLocatorError(locatorId: string | null, message: string): Promise<void> {
-    if (!locatorId) return;
-    let attempts: number;
+  private async markLocatorError(
+    locatorId: string | null,
+    message: string,
+    job?: DownloadJobControl,
+  ): Promise<void> {
+    if (!locatorId && !job) return;
     try {
-      // 用数据库自增而不是「先读后写」：后台补漏与手动重试可能同时失败，
-      // 读改写会丢掉一次计数，让退避与上限判断失真。
-      const updated = await this.prisma.resourceLocator.update({
-        where: { id: locatorId },
-        data: {
-          lastError: message,
-          lastCheckedAt: new Date(),
-          httpStatus: 0,
-          downloadAttempts: { increment: 1 },
-        },
-        select: { downloadAttempts: true },
+      await this.prisma.$transaction(async (tx) => {
+        if (job) await this.assertDownloadLeaseForWrite(tx, job);
+        if (!locatorId) return;
+        const now = new Date();
+        const { downloadAttempts } = await tx.resourceLocator.update({
+          where: { id: locatorId },
+          data: {
+            lastError: message,
+            lastCheckedAt: now,
+            httpStatus: 0,
+            downloadAttempts: { increment: 1 },
+          },
+          select: { downloadAttempts: true },
+        });
+        const delay =
+          downloadAttempts >= DOWNLOAD_RETRY_MAX_ATTEMPTS
+            ? null
+            : Math.min(
+                DOWNLOAD_RETRY_MAX_DELAY_MS,
+                DOWNLOAD_RETRY_BASE_MS * 2 ** (downloadAttempts - 1),
+              );
+        await tx.resourceLocator.update({
+          where: { id: locatorId },
+          data: { nextDownloadAttemptAt: delay === null ? null : new Date(now.getTime() + delay) },
+        });
       });
-      attempts = updated.downloadAttempts;
     } catch (error) {
       // 定位器已被并发删除：错误日志没有落点，忽略
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
@@ -2238,16 +2514,14 @@ export class IngestionService {
       }
       throw error;
     }
-    const delay =
-      attempts >= DOWNLOAD_RETRY_MAX_ATTEMPTS
-        ? null
-        : Math.min(DOWNLOAD_RETRY_MAX_DELAY_MS, DOWNLOAD_RETRY_BASE_MS * 2 ** (attempts - 1));
-    await this.prisma.resourceLocator.update({
-      where: { id: locatorId },
-      data: {
-        nextDownloadAttemptAt: delay === null ? null : new Date(Date.now() + delay),
-      },
+  }
+
+  private async assertDownloadLeaseForWrite(tx: Prisma.TransactionClient, job: DownloadJobControl) {
+    const active = await tx.ingestionJob.updateMany({
+      where: { id: job.id, leaseToken: job.leaseToken, status: IngestionJobStatus.processing },
+      data: { startedAt: new Date() },
     });
+    if (active.count !== 1) throw new SyncJobCanceledError();
   }
 
   /**
@@ -2295,11 +2569,29 @@ export class IngestionService {
    * 刷新任务 lease，防止长时间同步（下载大量文件）被 stale 恢复逻辑重置。
    * 通过在 startedAt 上做心跳实现：stale 判定要求 startedAt 早于阈值。
    */
-  private async touchJob(jobId: string, leaseToken: string): Promise<void> {
-    await this.prisma.ingestionJob.updateMany({
+  private async touchJob(jobId: string, leaseToken: string): Promise<boolean> {
+    const result = await this.prisma.ingestionJob.updateMany({
       where: { id: jobId, status: IngestionJobStatus.processing, leaseToken },
       data: { startedAt: new Date() },
     });
+    return result.count === 1;
+  }
+
+  private registerActiveDownloadCancellation(jobId: string, cancel: () => void): () => void {
+    let cancellations = this.activeDownloadCancellations.get(jobId);
+    if (!cancellations) {
+      cancellations = new Set();
+      this.activeDownloadCancellations.set(jobId, cancellations);
+    }
+    cancellations.add(cancel);
+    return () => {
+      cancellations?.delete(cancel);
+      if (cancellations?.size === 0) this.activeDownloadCancellations.delete(jobId);
+    };
+  }
+
+  private abortActiveDownloads(jobId: string): void {
+    for (const cancel of this.activeDownloadCancellations.get(jobId) ?? []) cancel();
   }
 
   /** 以固定并发执行异步任务（类似 p-limit），单个失败不会中断整体 */
@@ -2456,7 +2748,12 @@ export class IngestionService {
     source: { id: string; name: string; downloadCategoryId?: string | null },
     ingestionJobId: string,
     connectorType: string,
-  ): Promise<{ resourceId: string; downloadLocatorId: string | null; isNew: boolean } | null> {
+  ): Promise<{
+    resourceId: string;
+    resourceSourceId: string | null;
+    downloadLocatorId: string | null;
+    isNew: boolean;
+  } | null> {
     // 连接器解析出的远端预览图。feed 的 <img src> / media:thumbnail 可能是相对地址，
     // 直接入库会让卡片和详情页拿到打不开的链接，这里统一转成绝对 HTTP(S) 地址。
     const previewUrl = this.normalizeRemotePreviewUrl(remote);
@@ -2474,13 +2771,15 @@ export class IngestionService {
         sourceId: source.id,
         externalId: remote.externalId,
       },
-      select: { resourceId: true, id: true },
+      select: { resourceId: true, id: true, resource: { select: { sourceId: true, deletedAt: true } } },
     });
 
     if (existingLocator) {
+      if (existingLocator.resource.deletedAt) return null;
       // Resource already exists for this externalId — return it so caller can decide on download retry
       return {
         resourceId: existingLocator.resourceId,
+        resourceSourceId: existingLocator.resource.sourceId,
         downloadLocatorId: existingLocator.id,
         isNew: false,
       };
@@ -2491,11 +2790,13 @@ export class IngestionService {
     const identityUrl = `${connectorType}://image/${remote.externalId}`;
     const globalLocator = await this.prisma.resourceLocator.findFirst({
       where: { identityUrl },
-      select: { resourceId: true, id: true },
+      select: { resourceId: true, id: true, resource: { select: { sourceId: true, deletedAt: true } } },
     });
     if (globalLocator) {
+      if (globalLocator.resource.deletedAt) return null;
       return {
         resourceId: globalLocator.resourceId,
+        resourceSourceId: globalLocator.resource.sourceId,
         downloadLocatorId: globalLocator.id,
         isNew: false,
       };
@@ -2591,6 +2892,7 @@ export class IngestionService {
       );
       return {
         resourceId: resource.id,
+        resourceSourceId: source.id,
         downloadLocatorId: downloadLocator?.id ?? null,
         isNew: true,
       };
@@ -2605,11 +2907,13 @@ export class IngestionService {
               { identityUrl: `${connectorType}://image/${remote.externalId}` },
             ],
           },
-          select: { resourceId: true, id: true },
+          select: { resourceId: true, id: true, resource: { select: { sourceId: true, deletedAt: true } } },
         });
         if (concurrent) {
+          if (concurrent.resource.deletedAt) return null;
           return {
             resourceId: concurrent.resourceId,
+            resourceSourceId: concurrent.resource.sourceId,
             downloadLocatorId: concurrent.id,
             isNew: false,
           };

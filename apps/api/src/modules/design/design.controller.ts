@@ -143,6 +143,7 @@ export class DesignController {
     return this.designAssetService.saveTokenVersion(idOrSlug, {
       content: dto.content,
       summary: dto.summary,
+      expectedBaseVersionId: dto.baseVersionId,
     });
   }
 
@@ -167,12 +168,18 @@ export class DesignController {
   }
 
   @Get('assets/:idOrSlug/cover')
-  async getAssetCover(@Param('idOrSlug') idOrSlug: string, @Res() res: Response) {
-    const png = await this.designAssetService.getCover(idOrSlug);
-    if (!png) throw new NotFoundException('该资产还没有封面快照');
+  async getAssetCover(
+    @Param('idOrSlug') idOrSlug: string,
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    const cover = await this.designAssetService.getCover(idOrSlug, req.header('if-none-match'));
+    if (!cover) throw new NotFoundException('该资产还没有封面快照');
+    res.setHeader('ETag', cover.etag);
+    res.setHeader('Cache-Control', 'private, no-cache, must-revalidate');
+    if (cover.notModified) return res.status(304).end();
     res.setHeader('Content-Type', 'image/png');
-    res.setHeader('Cache-Control', 'no-store');
-    res.send(png);
+    res.send(cover.png);
   }
 
   @Post('assets/:idOrSlug/snapshot')

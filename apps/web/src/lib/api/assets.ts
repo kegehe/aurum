@@ -379,10 +379,13 @@ export function saveTokenVersion(
   idOrSlug: string,
   content: Record<string, unknown>,
   summary?: string,
+  /** 编辑器打开时基于的版本；服务端据此拒绝覆盖别人刚保存的新版本 */
+  baseVersionId?: string,
 ) {
   return designPost<AssetDetail>(`/design/assets/${encodeURIComponent(idOrSlug)}/token-versions`, {
     content,
     summary,
+    baseVersionId,
   });
 }
 

@@ -106,6 +106,29 @@ const TEXT_PREVIEW_MAX_CHARS = 200_000;
 /** 详情页图片预览的缩放上限（长边像素）：不做缩放时会直接下发 43MB 级的原图 */
 const DETAIL_PREVIEW_MAX_EDGE = 2560;
 
+function decodeTextBytes(bytes: Uint8Array, contentType: string): string {
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return new TextDecoder('utf-16le').decode(bytes.subarray(2));
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return new TextDecoder('utf-16be').decode(bytes.subarray(2));
+  }
+
+  const charset = contentType.match(/charset\s*=\s*["']?([^;"'\s]+)/i)?.[1];
+  if (charset && !/^utf-?8$/i.test(charset)) {
+    try {
+      return new TextDecoder(charset).decode(bytes);
+    } catch {
+      // An unknown charset should not prevent the preview's UTF-8/GB18030 fallback.
+    }
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder('gb18030').decode(bytes);
+  }
+}
+
 /** 预览失败 / 无可用预览时的类型图标占位 */
 function PreviewIconFallback({ type }: { type: ResourceType }) {
   return (
@@ -158,32 +181,42 @@ function TextViewer({
       if (!res.body) throw new Error('Empty response body');
 
       const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let result = '';
-      // 按 Unicode 码点计数：emoji 等代理对不会被重复计数，截断时也不会拆散代理对
-      let charCount = 0;
+      const maxBytes = TEXT_PREVIEW_MAX_CHARS * 4 + 4;
+      const chunks: Uint8Array[] = [];
+      let totalBytes = 0;
       let truncated = false;
       for (;;) {
-        if (cancelled) return { text: result, truncated };
+        if (cancelled) return { text: '', truncated: false };
         const { done, value } = await reader.read();
         if (done) break;
-        const chunk = decoder.decode(value, { stream: true });
-        result += chunk;
-        charCount += Array.from(chunk).length;
-        if (charCount >= TEXT_PREVIEW_MAX_CHARS) {
-          truncated = charCount > TEXT_PREVIEW_MAX_CHARS;
-          if (!truncated) {
-            // 恰好达到上限：再多读一次确认是否还有内容，避免误判截断
-            const next = await reader.read();
-            truncated = !next.done;
-          }
-          // 已读到显示上限，停止拉取，避免大文件占用内存
-          controller.abort();
+        const remaining = maxBytes - totalBytes;
+        if (value.byteLength > remaining) {
+          chunks.push(value.subarray(0, remaining));
+          totalBytes += remaining;
+          truncated = true;
+          await reader.cancel();
+          break;
+        }
+        chunks.push(value);
+        totalBytes += value.byteLength;
+        if (totalBytes === maxBytes) {
+          const next = await reader.read();
+          truncated = !next.done && next.value.byteLength > 0;
+          if (truncated) await reader.cancel();
           break;
         }
       }
-      result += decoder.decode();
-      return { text: result, truncated };
+      const bytes = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      const result = decodeTextBytes(bytes, res.headers.get('content-type') ?? '');
+      return {
+        text: result,
+        truncated: truncated || Array.from(result).length > TEXT_PREVIEW_MAX_CHARS,
+      };
     };
 
     void read()
@@ -946,12 +979,8 @@ export default function ResourceDetailPage() {
   } | null>(null);
 
   const handleBack = useCallback(() => {
-    if (window.history.length > 1) {
-      router.back();
-      return;
-    }
-    router.push('/resources');
-  }, [router]);
+    router.replace(contextQuery ? `/resources?${contextQuery}` : '/resources');
+  }, [contextQuery, router]);
 
   // 在筛选上下文中切换相邻资源：保留当前查询串，使箭头状态与列表持续性保持一致
   const neighborUrl = useCallback(
@@ -961,7 +990,7 @@ export default function ResourceDetailPage() {
 
   const goToNeighbor = useCallback(
     (neighborId: string) => {
-      router.push(neighborUrl(neighborId));
+      router.replace(neighborUrl(neighborId));
     },
     [router, neighborUrl],
   );
@@ -1317,43 +1346,44 @@ export default function ResourceDetailPage() {
     );
   }
 
+  const preview = hasLocalOriginalFile || !isExternalResource ? (
+    <Card>
+      <CardContent className="p-3 pt-3">
+        {!previewError ? (
+          <InlinePreview
+            resource={resource}
+            previewUrl={getResourcePreviewUrl(
+              resource.id,
+              resource.resourceType === 'image' ? DETAIL_PREVIEW_MAX_EDGE : undefined,
+            )}
+            posterUrl={hasThumbnail ? getResourceThumbnailUrl(resource.id) : null}
+            onError={() => setPreviewError(true)}
+          />
+        ) : (
+          <PreviewIconFallback type={resource.resourceType} />
+        )}
+      </CardContent>
+    </Card>
+  ) : isExternalResource && (previewLocator || primaryLocator) ? (
+    <Card>
+      <CardContent className="p-3 pt-3">
+        {!externalPreviewError ? (
+          <ExternalPreview
+            url={(previewLocator ?? primaryLocator)!.url}
+            resource={resource}
+            onError={() => setExternalPreviewError(true)}
+          />
+        ) : (
+          <PreviewIconFallback type={resource.resourceType} />
+        )}
+      </CardContent>
+    </Card>
+  ) : null;
+
   return (
     <div>
       <div className="mb-6 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <BackButton onClick={handleBack} />
-          {/* 相邻资源导航：在相同的筛选/排序上下文中快速查看上一个/下一个资源。
-              仅当资源属于某列表上下文时显示（neighborsPosition 非空），否则（直接深链等）隐藏。 */}
-          {neighborsPosition && (
-            <div className="flex items-center gap-1 rounded-md border px-1 py-1">
-              <Button
-                variant="ghost"
-                size="sm"
-                className="gap-1 px-2"
-                disabled={!previousId}
-                onClick={() => previousId && goToNeighbor(previousId)}
-                title="上一个资源"
-                aria-label="上一个资源"
-              >
-                <ChevronLeft className="h-4 w-4" />
-              </Button>
-              <span className="px-1 text-xs tabular-nums text-muted-foreground">
-                {neighborsPosition.current} / {neighborsPosition.total}
-              </span>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="gap-1 px-2"
-                disabled={!nextId}
-                onClick={() => nextId && goToNeighbor(nextId)}
-                title="下一个资源"
-                aria-label="下一个资源"
-              >
-                <ChevronRight className="h-4 w-4" />
-              </Button>
-            </div>
-          )}
-        </div>
+        <BackButton onClick={handleBack} />
         <div className="flex flex-wrap justify-end gap-1">
           {hasLocalOriginalFile ? (
             <Button variant="outline" size="sm" className="gap-1" asChild>
@@ -1479,40 +1509,43 @@ export default function ResourceDetailPage() {
 
       {/* 预览：整行铺满，图片/视频/PDF 才有足够的展示空间 */}
       <div className="mb-6">
-        {/* 有本地文件优先显示本地预览，否则外部链接资源显示远端预览 */}
-        {hasLocalOriginalFile || !isExternalResource ? (
-          <Card>
-            <CardContent className="p-3 pt-3">
-              {!previewError ? (
-                <InlinePreview
-                  resource={resource}
-                  previewUrl={getResourcePreviewUrl(
-                    resource.id,
-                    resource.resourceType === 'image' ? DETAIL_PREVIEW_MAX_EDGE : undefined,
-                  )}
-                  posterUrl={hasThumbnail ? getResourceThumbnailUrl(resource.id) : null}
-                  onError={() => setPreviewError(true)}
-                />
-              ) : (
-                <PreviewIconFallback type={resource.resourceType} />
-              )}
-            </CardContent>
-          </Card>
-        ) : isExternalResource && (previewLocator || primaryLocator) ? (
-          <Card>
-            <CardContent className="p-3 pt-3">
-              {!externalPreviewError ? (
-                <ExternalPreview
-                  url={(previewLocator ?? primaryLocator)!.url}
-                  resource={resource}
-                  onError={() => setExternalPreviewError(true)}
-                />
-              ) : (
-                <PreviewIconFallback type={resource.resourceType} />
-              )}
-            </CardContent>
-          </Card>
-        ) : null}
+        {/* 相邻资源导航不能挂在预览条件里：外链资源没有可预览的定位器时 preview 为 null，
+            但用户仍然需要「上一个/下一个」在同一个筛选上下文里翻页。 */}
+        {neighborsPosition && (
+          <div className="mb-2 text-center text-xs tabular-nums text-muted-foreground">
+            {neighborsPosition.current} / {neighborsPosition.total}
+          </div>
+        )}
+        <div className="flex items-center gap-1 sm:gap-3">
+          {neighborsPosition && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-9 w-9 shrink-0 sm:h-11 sm:w-11"
+              disabled={!previousId}
+              onClick={() => previousId && goToNeighbor(previousId)}
+              title="上一个资源"
+              aria-label="上一个资源"
+            >
+              <ChevronLeft className="h-5 w-5" />
+            </Button>
+          )}
+          {/* 有本地文件优先显示本地预览，否则外部链接资源显示远端预览 */}
+          <div className="min-w-0 flex-1">{preview}</div>
+          {neighborsPosition && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-9 w-9 shrink-0 sm:h-11 sm:w-11"
+              disabled={!nextId}
+              onClick={() => nextId && goToNeighbor(nextId)}
+              title="下一个资源"
+              aria-label="下一个资源"
+            >
+              <ChevronRight className="h-5 w-5" />
+            </Button>
+          )}
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">

@@ -115,23 +115,14 @@ export class SourceRepository {
       lastSyncStatus?: string | null;
       lastSyncError?: string | null;
     },
+    expected?: Partial<
+      Pick<
+        import('@prisma/client').Source,
+        'allowedModes' | 'requiresReview' | 'config' | 'baseUrl' | 'sourceType'
+      >
+    >,
   ) {
-    return this.prisma.source.update({ where: { id }, data });
-  }
-
-  /** 记录一次同步结果（成功/失败 + 错误信息），供 UI 展示 */
-  updateSyncResult(
-    id: string,
-    data: { lastSyncedAt: Date; lastSyncStatus: string; lastSyncError?: string | null },
-  ) {
-    return this.prisma.source.update({
-      where: { id },
-      data: {
-        lastSyncedAt: data.lastSyncedAt,
-        lastSyncStatus: data.lastSyncStatus,
-        lastSyncError: data.lastSyncError ?? null,
-      },
-    });
+    return this.prisma.source.update({ where: { id, ...expected }, data });
   }
 
   /**

@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, useCallback, useRef } from 'react';
+import { memo, useCallback, useEffect, useRef } from 'react';
 import { cn } from '@/lib/utils';
 import type { ResourceListItem } from '@/lib/types';
 import { ResourceCard } from './resource-card';
@@ -20,6 +20,8 @@ interface ResourceGridProps {
 
 /** 触发“拖拽扫选”的最小位移（px），小于该位移视为普通点击 */
 const DRAG_THRESHOLD_PX = 6;
+/** 触摸点按的容差（px）：手指轻微抖动仍按点击处理，超过则视为滑动/滚动 */
+const TOUCH_TAP_SLOP_PX = 10;
 
 /** 从事件目标向上查找资源卡片，返回其 resource id；不是卡片则返回 null */
 function findResourceId(target: Element | null): string | null {
@@ -29,8 +31,9 @@ function findResourceId(target: Element | null): string | null {
 
 interface SweepState {
   pointerId: number;
-  startX: number;
-  startY: number;
+  /** 按下时的视口坐标：阈值判定用视口位移，页面滚动不影响它 */
+  startClientX: number;
+  startClientY: number;
   lastX: number;
   lastY: number;
   startId: string;
@@ -40,6 +43,17 @@ interface SweepState {
   sweptIds: Set<string>;
   /** 是否已越过阈值开始扫选（区别于普通点击） */
   dragged: boolean;
+  /**
+   * 是否允许扫选。触摸点按只切换单张卡片：触摸拖拽要留给浏览器滚动，
+   * 否则手指一滑就会把扫过的卡片全部反向选中。
+   */
+  canSweep: boolean;
+  cardRects: Array<{ id: string; left: number; top: number; right: number; bottom: number }>;
+}
+
+interface PointerPoint {
+  x: number;
+  y: number;
 }
 
 function segmentIntersectsRect(
@@ -47,7 +61,7 @@ function segmentIntersectsRect(
   startY: number,
   endX: number,
   endY: number,
-  rect: DOMRect,
+  rect: { left: number; top: number; right: number; bottom: number },
 ): boolean {
   const dx = endX - startX;
   const dy = endY - startY;
@@ -80,18 +94,18 @@ function segmentIntersectsRect(
 }
 
 function toggleCardsAlongSegment(
-  grid: HTMLDivElement,
+  cardRects: SweepState['cardRects'],
   sweep: SweepState,
   endX: number,
   endY: number,
 ): boolean {
   let changed = false;
 
-  grid.querySelectorAll<HTMLElement>('[data-resource-id]').forEach((card) => {
-    const id = card.dataset.resourceId;
+  cardRects.forEach((rect) => {
+    const { id } = rect;
     if (
       id &&
-      segmentIntersectsRect(sweep.lastX, sweep.lastY, endX, endY, card.getBoundingClientRect()) &&
+      segmentIntersectsRect(sweep.lastX, sweep.lastY, endX, endY, rect) &&
       !sweep.sweptIds.has(id)
     ) {
       sweep.sweptIds.add(id);
@@ -116,10 +130,15 @@ function ResourceGridComponent({
   selectMode = false,
   contextQuery = '',
 }: ResourceGridProps) {
-  // 批量编辑模式下“按住拖动扫选”的手势状态：
-  // pointerdown 记录起点，位移超过阈值后进入扫选，光标扫过的卡片逐一加入选择；
-  // 未拖动的普通点击在 pointerup 时切换该卡片的选择状态。
+  // 批量编辑模式下的点选/扫选手势：
+  // 鼠标/触控笔 pointerdown 记录起点，位移超过阈值后进入扫选，轨迹扫过的卡片逐一切换选中；
+  // 未拖动的普通点击（含触摸点按）在 pointerup 时切换该卡片；
+  // 触摸拖拽不扫选，位移超过容差就按滑动处理，把滚动交给浏览器。
   const sweepRef = useRef<SweepState | null>(null);
+  const selectModeRef = useRef(selectMode);
+  selectModeRef.current = selectMode;
+  const pendingPointsRef = useRef<PointerPoint[]>([]);
+  const animationFrameRef = useRef<number | null>(null);
 
   // 选中回调必须保持稳定引用：卡片是 memo 的，父级每次渲染新建闭包会让整页卡片重渲染。
   // 这里用 ref 读最新的选中集合，回调本身只依赖 onSelectionChange。
@@ -136,15 +155,51 @@ function ResourceGridComponent({
     [onSelectionChange],
   );
 
-  const commitSweepSelection = (sweep: SweepState) => {
+  const commitSweepSelection = useCallback((sweep: SweepState) => {
     // 不能直接传递并继续修改同一个 Set：React state 需要一个稳定快照。
     onSelectionChange?.(new Set(sweep.selection));
-  };
+  }, [onSelectionChange]);
+
+  const flushSweep = useCallback(() => {
+    animationFrameRef.current = null;
+    const sweep = sweepRef.current;
+    const points = pendingPointsRef.current;
+    pendingPointsRef.current = [];
+    if (!sweep || points.length === 0) return;
+    if (!selectModeRef.current) {
+      sweepRef.current = null;
+      return;
+    }
+
+    let changed = false;
+    for (const point of points) {
+      changed = toggleCardsAlongSegment(sweep.cardRects, sweep, point.x, point.y) || changed;
+    }
+    if (changed) commitSweepSelection(sweep);
+  }, [commitSweepSelection]);
+
+  const flushSweepRef = useRef(flushSweep);
+  flushSweepRef.current = flushSweep;
+
+  useEffect(() => () => {
+    if (animationFrameRef.current !== null) cancelAnimationFrame(animationFrameRef.current);
+  }, []);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!selectMode || !onSelectionChange) return;
-    // 仅响应鼠标左键；触摸滑动等手势交给浏览器默认行为（如滚动），不触发扫选
-    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    // 鼠标左键、触控笔和触摸点按都响应；触摸拖拽由下面的 canSweep 排除，交给浏览器滚动
+    if (e.pointerType !== 'mouse' && e.pointerType !== 'pen' && e.pointerType !== 'touch') return;
+    if (e.button !== 0) return;
+    // 只接受单指针手势：第二根手指或另一支笔落下时取消当前手势，
+    // 避免双指点按、掌压或多输入源覆盖起始卡片、抬手时误选。
+    if (e.isPrimary === false || (sweepRef.current && sweepRef.current.pointerId !== e.pointerId)) {
+      if (animationFrameRef.current !== null) {
+        cancelAnimationFrame(animationFrameRef.current);
+        flushSweep();
+      }
+      sweepRef.current = null;
+      return;
+    }
     // 不拦截卡片上的删除按钮等交互元素，让它们正常工作
     if ((e.target as HTMLElement).closest('button, input, a, [role="button"]')) return;
 
@@ -153,17 +208,32 @@ function ResourceGridComponent({
 
     sweepRef.current = {
       pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      lastX: e.clientX,
-      lastY: e.clientY,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      lastX: e.clientX + window.scrollX,
+      lastY: e.clientY + window.scrollY,
       startId,
       selection: new Set(selectedIds ?? []),
       sweptIds: new Set(),
       dragged: false,
+      canSweep: e.pointerType !== 'touch',
+      cardRects:
+        e.pointerType === 'touch'
+          ? []
+          : Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[data-resource-id]'), (card) => {
+              const rect = card.getBoundingClientRect();
+              return {
+                id: card.dataset.resourceId ?? '',
+                left: rect.left + window.scrollX,
+                top: rect.top + window.scrollY,
+                right: rect.right + window.scrollX,
+                bottom: rect.bottom + window.scrollY,
+              };
+            }),
     };
-    // 捕获指针，确保拖出网格后仍能收到 move/up 事件
-    e.currentTarget.setPointerCapture(e.pointerId);
+    // 捕获指针，确保拖出网格后仍能收到 move/up 事件。
+    // 触摸指针本身就有隐式捕获，显式捕获反而可能干扰浏览器接管滚动，跳过。
+    if (e.pointerType !== 'touch') e.currentTarget.setPointerCapture(e.pointerId);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -171,27 +241,35 @@ function ResourceGridComponent({
     // 扫选过程中退出批量模式时（selectMode 变为 false），忽略剩余的手势事件
     if (!sweep || e.pointerId !== sweep.pointerId || !selectMode) return;
 
-    // 尚未越过阈值：视为点击，仅记录
+    // 先判定是否已越过阈值。触摸不扫选，但一旦移动就按滑动处理，
+    // 避免浏览器没发 pointercancel 时抬手仍被当成点击而误选。
+    const threshold = sweep.canSweep ? DRAG_THRESHOLD_PX : TOUCH_TAP_SLOP_PX;
     if (!sweep.dragged) {
-      if (Math.hypot(e.clientX - sweep.startX, e.clientY - sweep.startY) < DRAG_THRESHOLD_PX)
-        return;
+      if (
+        Math.hypot(e.clientX - sweep.startClientX, e.clientY - sweep.startClientY) < threshold
+      ) return;
       sweep.dragged = true;
-      // 检查整段轨迹，避免快速移动时只切换事件终点而漏掉中间卡片。
-      if (toggleCardsAlongSegment(e.currentTarget, sweep, e.clientX, e.clientY)) {
-        commitSweepSelection(sweep);
-      }
-      return;
     }
 
-    // 扫选进行中：切换本次轨迹穿过的全部卡片。
-    if (toggleCardsAlongSegment(e.currentTarget, sweep, e.clientX, e.clientY)) {
-      commitSweepSelection(sweep);
+    if (!sweep.canSweep) return;
+
+    // 检查整段轨迹，避免快速移动时只切换事件终点而漏掉中间卡片。
+    pendingPointsRef.current.push({
+      x: e.clientX + window.scrollX,
+      y: e.clientY + window.scrollY,
+    });
+    if (animationFrameRef.current === null) {
+      animationFrameRef.current = requestAnimationFrame(() => flushSweepRef.current());
     }
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const sweep = sweepRef.current;
     if (!sweep || e.pointerId !== sweep.pointerId) return;
+    if (animationFrameRef.current !== null) {
+      cancelAnimationFrame(animationFrameRef.current);
+      flushSweep();
+    }
     sweepRef.current = null;
     // 防止扫选途中退出批量模式后，残留的 gesture 误触发选中切换
     if (!selectMode) return;
@@ -207,6 +285,10 @@ function ResourceGridComponent({
   const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
     const sweep = sweepRef.current;
     if (sweep && e.pointerId === sweep.pointerId) {
+      if (animationFrameRef.current !== null) {
+        cancelAnimationFrame(animationFrameRef.current);
+        flushSweep();
+      }
       sweepRef.current = null;
     }
   };

@@ -100,7 +100,7 @@ export class DesignAssetSnapshotService {
     return { artifactHash, storagePath, width: size.width, height: size.height };
   }
 
-  async getCover(idOrSlug: string): Promise<Buffer | null> {
+  async getCover(idOrSlug: string, ifNoneMatch?: string) {
     const document = await this.prisma.designDocument.findFirst({
       where: { OR: [{ id: idOrSlug }, { slug: idOrSlug }] },
       include: {
@@ -121,8 +121,15 @@ export class DesignAssetSnapshotService {
       orderBy: { createdAt: 'desc' },
     });
     if (!snapshot?.storagePath) return null;
+    const etag = `"${snapshot.artifactHash}"`;
+    const matchesEtag = ifNoneMatch
+      ?.split(',')
+      .some((candidate) => candidate.trim() === etag || candidate.trim() === '*');
+    if (matchesEtag) {
+      return { etag, png: null, notModified: true };
+    }
     try {
-      return await this.storage.get(snapshot.storagePath);
+      return { etag, png: await this.storage.get(snapshot.storagePath), notModified: false };
     } catch {
       return null;
     }

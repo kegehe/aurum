@@ -16,6 +16,11 @@ const GITHUB_API_BASE = 'https://api.github.com';
 const DEFAULT_PAGE_LIMIT = 30;
 const MAX_PAGE_LIMIT = 100;
 const MIN_PAGE_LIMIT = 1;
+
+export function resolveGithubPageLimit(limit: unknown): number {
+  if (typeof limit !== 'number' || !Number.isFinite(limit)) return DEFAULT_PAGE_LIMIT;
+  return Math.max(MIN_PAGE_LIMIT, Math.min(MAX_PAGE_LIMIT, Math.floor(limit)));
+}
 const FETCH_TIMEOUT_MS = 30_000;
 const MAX_TITLE_LENGTH = 255;
 const MAX_DESCRIPTION_LENGTH = 2000;
@@ -106,7 +111,7 @@ export class GitHubConnector implements ResourceConnector {
         'GitHub source requires a valid "repo" config (e.g. "owner/name" or a github.com URL)',
       );
     }
-    const limit = this.clampLimit(options.limit ?? DEFAULT_PAGE_LIMIT);
+    const limit = resolveGithubPageLimit(options.limit);
     const page = this.parsePageCursor(options.cursor);
 
     const params = new URLSearchParams({ per_page: String(limit), page: String(page) });
@@ -308,11 +313,6 @@ export class GitHubConnector implements ResourceConnector {
 
   private truncate(value: string, maxLength: number): string {
     return value.length > maxLength ? value.slice(0, maxLength) : value;
-  }
-
-  private clampLimit(limit: number): number {
-    if (!Number.isFinite(limit)) return DEFAULT_PAGE_LIMIT;
-    return Math.max(MIN_PAGE_LIMIT, Math.min(MAX_PAGE_LIMIT, Math.floor(limit)));
   }
 
   private parseExternalDate(value: string | undefined | null): Date | null {

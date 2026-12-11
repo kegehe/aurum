@@ -20,6 +20,7 @@ import {
 import { Button } from '@/components/ui/button';
 import {
   emptyTrashStream,
+  getTrashRetentionPolicy,
   getTrashStats,
   listResources,
   permanentDeleteResource,
@@ -27,14 +28,20 @@ import {
   batchRestoreResources,
   batchPermanentDeleteResources,
 } from '@/lib/api/resources';
-import { formatByteString, formatNumber } from '@/lib/format';
-import type { EmptyTrashProgress, ResourceListItem, TrashStats } from '@/lib/types';
+import { formatByteString, formatDateTime, formatNumber } from '@/lib/format';
+import type {
+  EmptyTrashProgress,
+  ResourceListItem,
+  TrashRetentionPolicy,
+  TrashStats,
+} from '@/lib/types';
 
 const PAGE_SIZE = 100;
 
 export default function TrashPage() {
   const [resources, setResources] = useState<ResourceListItem[]>([]);
   const [stats, setStats] = useState<TrashStats | null>(null);
+  const [retention, setRetention] = useState<TrashRetentionPolicy | null>(null);
   const [loading, setLoading] = useState(true);
   // 翻页时保留旧列表，避免整块骨架卸载导致滚动位置丢失
   const [refreshing, setRefreshing] = useState(false);
@@ -77,12 +84,14 @@ export default function TrashPage() {
       let redirecting = false;
       try {
         // 统计与列表并行拉取：统计失败不影响列表展示，仅保留旧值
-        const [data, statsData] = await Promise.all([
+        const [data, statsData, retentionData] = await Promise.all([
           listResources({ deletedOnly: true, page, pageSize: PAGE_SIZE }),
           getTrashStats().catch(() => null),
+          getTrashRetentionPolicy().catch(() => null),
         ]);
         if (seq !== requestSeqRef.current) return;
         if (statsData) setStats(statsData);
+        if (retentionData) setRetention(retentionData);
         // 当前页越界（如删除了最后一页的唯一一项）时回退到最后一页
         if (data.items.length === 0 && data.total > 0 && page > data.totalPages) {
           redirecting = true;
@@ -382,6 +391,14 @@ export default function TrashPage() {
           )}
         </div>
       </PageHeader>
+
+      {retention && (
+        <div className="mb-3 text-sm text-muted-foreground">
+          {retention.enabled
+            ? `自动清理已启用，资源在回收站保留 ${retention.retentionDays} 天。下次清理时间：${formatDateTime(retention.nextCleanupAt!)}`
+            : '自动清理未启用'}
+        </div>
+      )}
 
       {/* 回收站统计：可回收文件已按磁盘文件去重，仍被正常资源引用的不计入 */}
       {stats && stats.resourceCount > 0 && (

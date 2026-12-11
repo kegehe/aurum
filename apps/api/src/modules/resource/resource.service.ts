@@ -368,14 +368,35 @@ export class ResourceService {
       throw new NotFoundException(`Resource ${id} not found`);
     }
 
+    const feedUrls = new Set<string>();
+    const provenance = resource.provenance.map((record) => {
+      if (record.connectorType !== 'rss' || typeof record.rawMetadata !== 'string') return record;
+      try {
+        const rawMetadata: unknown = JSON.parse(record.rawMetadata);
+        if (!rawMetadata || typeof rawMetadata !== 'object' || Array.isArray(rawMetadata)) {
+          return record;
+        }
+        const metadata = rawMetadata as Record<string, unknown>;
+        if (typeof metadata.feedUrl !== 'string') return record;
+        feedUrls.add(metadata.feedUrl);
+        const { feedUrl: _feedUrl, ...safeMetadata } = metadata;
+        return { ...record, rawMetadata: JSON.stringify(safeMetadata) };
+      } catch {
+        return record;
+      }
+    });
+
     return {
       ...resource,
       sizeBytes: resource.sizeBytes.toString(),
       files: resource.files.map((f) => ({ ...f, sizeBytes: f.sizeBytes.toString() })),
-      locators: resource.locators.map((locator) => ({
-        ...locator,
-        contentLength: locator.contentLength?.toString() ?? null,
-      })),
+      locators: resource.locators
+        .filter((locator) => locator.url === null || !feedUrls.has(locator.url))
+        .map((locator) => ({
+          ...locator,
+          contentLength: locator.contentLength?.toString() ?? null,
+        })),
+      provenance,
       isDuplicate: !!resource.duplicateOfId,
       duplicateOf: resource.duplicateOf,
     };
@@ -518,21 +539,45 @@ export class ResourceService {
         try {
           for (const resource of downloadableResources) {
             // 客户端取消/断开时 controller 会 destroy 输出流，这里立刻收手：
-            // 否则还会把剩下的资源逐个读出来打包，白白消耗磁盘 IO
-            if (output.destroyed) {
-              archive.destroy();
+            // 否则还会把剩下的资源逐个读出来打包，白白消耗磁盘 IO。
+            if (output.destroyed || archive.destroyed) {
+              this.abortArchive(archive);
               return;
             }
             const [originalFile] = resource.files;
             const stream = await this.storage.getStream(originalFile.storagePath);
+            // createReadStream 的 open 是异步的：destroy() 后挂起的打开失败仍会发
+            // 'error'，无人监听会变成未捕获异常（同 local-storage.driver.ts 的防护）。
+            stream.on('error', () => undefined);
+            // getStream 期间客户端可能已断开：waitForArchiveEntry 会返回 null 并释放流。
+            const entryConsumed = this.waitForArchiveEntry(archive, output, stream);
+            if (!entryConsumed) {
+              this.abortArchive(archive);
+              return;
+            }
+            // 若命名处理等在 await 之前抛错，这个 Promise 就没人接收了；
+            // 先挂兜底处理器，避免之后的拒绝变成未处理拒绝。
+            void entryConsumed.catch(() => undefined);
             const name = this.uniqueArchiveName(
               this.safeArchiveName(resource.originalFilename || resource.title || resource.id),
               usedNames,
             );
+            // 必须先挂监听再 append：append 可能同步 emit 'error'（如队列已关闭），
+            // 源流在排队窗口里也可能出错；entry 事件则由队列消费后异步触发。
             archive.append(stream, {
               name,
               store: this.isAlreadyCompressed(name, originalFile.mimeType, originalFile.extension),
             });
+            // 逐条等待写完再打开下一个文件：archiver 的队列消费虽然是 1，但
+            // getStream 返回时文件句柄就已打开，append 只入队、不会推迟打开。
+            // 一次准备几千条会同时占用几千个 fd（EMFILE 风险），串行化后收敛为常量。
+            await entryConsumed;
+          }
+          // 最后一条写完后、收尾前客户端才断开：不要再追加清单/收尾，
+          // 此时输出已无人消费，manifest 与中央目录写入只会挂在背压上。
+          if (output.destroyed || archive.destroyed) {
+            this.abortArchive(archive);
+            return;
           }
           if (skippedManifestName) {
             archive.append(
@@ -544,7 +589,16 @@ export class ResourceService {
               { name: skippedManifestName },
             );
           }
-          await archive.finalize();
+          const finalized = archive.finalize();
+          // 放弃等待时不能让 finalize 的拒绝变成未处理拒绝
+          void finalized.catch(() => undefined);
+          // finalize 要写完中央目录才结束；客户端若在收尾阶段断开，输出已无人消费，
+          // 大压缩包的中央目录写入会卡在背压上，finalize 永远不会 settle，
+          // 打包协程会永久挂起并持有整批资源引用。与输出关闭赛跑，断开就收手。
+          await Promise.race([finalized, this.waitForOutputClose(output)]);
+          if (output.destroyed || archive.destroyed) {
+            this.abortArchive(archive);
+          }
         } catch (e) {
           archive.destroy(e instanceof Error ? e : new Error(String(e)));
           output.destroy(e instanceof Error ? e : new Error(String(e)));
@@ -559,6 +613,92 @@ export class ResourceService {
       missingResources: skippedResources.length,
       missingResourceIds: skippedResources.map((resource) => resource.id),
     };
+  }
+
+  /**
+   * 客户端断开时彻底收掉压缩器。
+   *
+   * 只调 abort() 不够：队列里有在途条目时 `_abort()` 不会走 `_shutdown()`，
+   * module 仍处于 piped、Transform 也不会结束（已用真实 archiver 验证）。
+   * abort() 负责阻止后续条目启动并清空队列，destroy() 负责关闭输出侧。
+   */
+  private abortArchive(archive: ZipArchive): void {
+    archive.abort();
+    archive.destroy();
+  }
+
+  /**
+   * 等待最近一次 append 的条目被 archiver 完整消费（写进压缩流）。
+   *
+   * 用途：让批量打包逐条打开文件。archiver 的队列虽然以并发 1 消费，但调用方在
+   * getStream 时就已经打开文件句柄，`append` 只是入队、不会推迟打开；
+   * 一次性准备几千条会把 fd 数推成 O(选择量)，可能触发 EMFILE。
+   * 调用方 append 后 await 本函数，即可把同时打开的句柄收敛为常量。
+   *
+   * 调用方保证同一时刻只有一条 entry 在途（逐条 append 后 await），
+   * 因此这里收到的 entry 事件必属于刚 append 的条目，无需再比对 name。
+   *
+   * 返回 null 表示输出/压缩器已销毁：source 已被释放，调用方不得 append。
+   */
+  private waitForArchiveEntry(
+    archive: ZipArchive,
+    output: PassThrough,
+    source?: Readable,
+  ): Promise<void> | null {
+    // 已销毁时不要挂一个永远不会触发的监听：释放句柄并返回 null，由调用方收手。
+    if (output.destroyed || archive.destroyed) {
+      source?.destroy();
+      return null;
+    }
+    return new Promise((resolve, reject) => {
+      const cleanup = () => {
+        archive.off('entry', onEntry);
+        archive.off('error', onError);
+        output.off('close', onAbort);
+        output.off('error', onAbort);
+        source?.off('error', onSourceError);
+      };
+      const onEntry = () => {
+        cleanup();
+        resolve();
+      };
+      const onError = (error: Error) => {
+        // 条目写失败后 archiver 不会再读这个源，主动关闭它的文件句柄
+        source?.destroy();
+        cleanup();
+        reject(error);
+      };
+      const onAbort = () => {
+        // 取消时这条流可能正卡在 PassThrough 缓冲里，没人会再消费它
+        source?.destroy();
+        cleanup();
+        resolve();
+      };
+      // append 只把条目放进队列，zip-stream 要等条目成为活动任务才 pipe 源流并转发其错误；
+      // 排队窗口里读取出错（并发删除、EIO）没人接管，会变成未捕获异常打挂进程。
+      const onSourceError = (error: Error) => onError(error);
+      archive.on('entry', onEntry);
+      archive.on('error', onError);
+      output.on('close', onAbort);
+      output.on('error', onAbort);
+      source?.once('error', onSourceError);
+    });
+  }
+
+  /** 等待输出流关闭（客户端断开或正常结束）；已销毁则立即返回。 */
+  private waitForOutputClose(output: PassThrough): Promise<void> {
+    if (output.destroyed) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      const onDone = () => {
+        output.off('close', onDone);
+        output.off('error', onDone);
+        resolve();
+      };
+      output.once('close', onDone);
+      output.once('error', onDone);
+    });
   }
 
   /**
@@ -1124,7 +1264,8 @@ export class ResourceService {
    *
    * 存储 key 按内容哈希生成，同一份磁盘文件可能被多条重复资源引用，因此按
    * storagePath 去重；仍被回收站之外资源引用的文件在清空时不会删除，也不
-   * 计入可回收大小。BigInt 无法 JSON 序列化，统一转成字符串。
+   * 计入可回收大小。这两步由仓储的聚合 SQL 完成，这里只负责缓存与
+   * BigInt → 字符串（BigInt 无法 JSON 序列化）。
    */
   async getTrashStats() {
     const cached = this.trashStatsCache;
@@ -1153,42 +1294,11 @@ export class ResourceService {
   }
 
   private async computeTrashStats() {
-    const { resourceCount, files } = await this.resourceRepo.getTrashFileUsage();
+    // 按 storagePath 去重、排除仍被正常资源引用的文件，都在仓储的聚合 SQL 里完成
+    const { resourceCount, fileCount, totalSizeBytes } =
+      await this.resourceRepo.getTrashReclaimableStats();
 
-    // 同一路径理论上大小一致；取最大值只是防御脏数据
-    const sizeByPath = new Map<string, bigint>();
-    for (const file of files) {
-      const current = sizeByPath.get(file.storagePath);
-      if (current === undefined || file.sizeBytes > current) {
-        sizeByPath.set(file.storagePath, file.sizeBytes);
-      }
-    }
-
-    const trashResourceIds = new Set(files.map((file) => file.resourceId));
-    if (sizeByPath.size === 0) {
-      return { resourceCount, fileCount: 0, totalSizeBytes: '0' };
-    }
-
-    const referenced = await this.fileRepo.findStoragePathReferences([...sizeByPath.keys()]);
-    const reclaimablePaths = [...sizeByPath.keys()].filter((storagePath) => {
-      const resourceIds = referenced.get(storagePath);
-      if (!resourceIds) return true;
-      for (const resourceId of resourceIds) {
-        if (!trashResourceIds.has(resourceId)) return false;
-      }
-      return true;
-    });
-
-    const totalSizeBytes = reclaimablePaths.reduce(
-      (sum, storagePath) => sum + (sizeByPath.get(storagePath) ?? 0n),
-      0n,
-    );
-
-    return {
-      resourceCount,
-      fileCount: reclaimablePaths.length,
-      totalSizeBytes: totalSizeBytes.toString(),
-    };
+    return { resourceCount, fileCount, totalSizeBytes: totalSizeBytes.toString() };
   }
 
   /**
@@ -1203,10 +1313,15 @@ export class ResourceService {
    * - 文件清理以「记录删除后」的引用状态为准，重复资源共用的文件只删一次，
    *   仍被正常资源引用的文件保留。
    */
-  async emptyTrash(options?: { onProgress?: (progress: EmptyTrashProgress) => void }) {
+  async emptyTrash(options?: {
+    onProgress?: (progress: EmptyTrashProgress) => void;
+    olderThan?: Date;
+  }) {
     // 清空过程可能持续很久，先让统计缓存失效，避免期间一直返回清空前的数字
     this.invalidateTrashStats();
-    const resources = await this.resourceRepo.findDeletedWithFiles();
+    const resources = options?.olderThan
+      ? await this.resourceRepo.findDeletedWithFilesBefore(options.olderThan)
+      : await this.resourceRepo.findDeletedWithFiles();
     const totalResources = resources.length;
     const totalFiles = resources.reduce((sum, resource) => sum + resource.files.length, 0);
 
@@ -1237,7 +1352,9 @@ export class ResourceService {
     try {
       for (const resource of resources) {
         // 幂等：并发删除时 count=0；并发恢复时同样 count=0（deletedAt 已为空）
-        const count = await this.resourceRepo.deleteDeleted(resource.id);
+        const count = options?.olderThan
+          ? await this.resourceRepo.deleteDeletedBefore(resource.id, options.olderThan)
+          : await this.resourceRepo.deleteDeleted(resource.id);
         if (count > 0) {
           deletedResources++;
           storagePaths.push(...resource.files.map((file) => file.storagePath));

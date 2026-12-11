@@ -122,6 +122,12 @@ export interface TrashStats {
   totalSizeBytes: string;
 }
 
+export interface TrashRetentionPolicy {
+  enabled: boolean;
+  retentionDays: number;
+  nextCleanupAt: string | null;
+}
+
 /** 清空回收站的实时进度 */
 export interface EmptyTrashProgress {
   totalResources: number;
@@ -438,6 +444,10 @@ export interface CreateSourceData {
 }
 
 export interface UpdateSourceData {
+  syncLimit?: number;
+  syncMaxPages?: number;
+  syncDownloadMode?: 'auto_download' | 'manual_review' | 'downloads_disabled';
+  allowSnapshot?: boolean;
   name?: string;
   slug?: string;
   baseUrl?: string | null;

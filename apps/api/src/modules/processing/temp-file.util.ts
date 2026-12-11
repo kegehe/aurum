@@ -53,5 +53,21 @@ export async function readTextCapped(stream: Readable, maxBytes: number): Promis
     // 提前 break 时结束底层流；正常读完或已出错时调用为无害空操作
     stream.destroy();
   }
-  return Buffer.concat(chunks).toString('utf-8');
+  return decodeTextBuffer(Buffer.concat(chunks));
+}
+
+/** Decode common Windows text encodings into a JavaScript UTF-8 string. */
+export function decodeTextBuffer(buffer: Buffer): string {
+  if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) {
+    return new TextDecoder('utf-16le').decode(buffer.subarray(2));
+  }
+  if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
+    return new TextDecoder('utf-16be').decode(buffer.subarray(2));
+  }
+
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+  } catch {
+    return new TextDecoder('gb18030').decode(buffer);
+  }
 }

@@ -16,6 +16,7 @@ const FEED_URL = 'https://example.com/feed.xml';
 function createMockSafeUrlService() {
   return {
     normalize: vi.fn((value: string) => new URL(value)),
+    resolvePublicHost: vi.fn().mockResolvedValue([{ address: '93.184.216.34', family: 4 }]),
     createSafeDispatcher: vi.fn().mockReturnValue({
       close: vi.fn().mockResolvedValue(undefined),
     }),
@@ -43,6 +44,7 @@ function mockResponse(options: { status?: number; body?: string; contentType?: s
     text: async () => body,
     json: async () => JSON.parse(body),
     body: {
+      cancel: async () => undefined,
       getReader: () => {
         let sent = false;
         return {
@@ -149,10 +151,20 @@ describe('FeedConnector', () => {
     const { service } = createService();
     await expect(
       service.sync({ filters: { feedUrl: 'ftp://example.com/feed.xml' } }),
-    ).rejects.toThrow(/http or https/);
+    ).rejects.toThrow(/Invalid feed URL/);
     await expect(service.sync({ filters: { feedUrl: 'not a url' } })).rejects.toThrow(
       /Invalid feed URL/,
     );
+  });
+
+  it('does not echo credentials from an invalid feed URL', async () => {
+    const { service } = createService();
+    const secretUrl = 'https://feed-token:secret-value@example.com/feed.xml';
+
+    await expect(service.sync({ filters: { feedUrl: secretUrl } })).rejects.toThrow(
+      'Invalid feed URL',
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   it('maps an RSS 2.0 enclosure item to a downloadable audio resource', async () => {
@@ -169,7 +181,7 @@ describe('FeedConnector', () => {
     expect(page.nextCursor).toBeNull();
     expect(page.items).toHaveLength(1);
     const item = page.items[0];
-    expect(item.externalId).toBe('item-1');
+    expect(item.rawMetadata.feedItemId).toBe('item-1');
     expect(item.url).toBe('https://cdn.example.com/ep1.mp3');
     expect(item.canonicalUrl).toBe('https://example.com/posts/1');
     expect(item.resourceType).toBe(ResourceType.audio);
@@ -214,7 +226,7 @@ describe('FeedConnector', () => {
 
     expect(page.items).toHaveLength(1);
     const item = page.items[0];
-    expect(item.externalId).toBe('tag:ex,2026:entry-9');
+    expect(item.rawMetadata.feedItemId).toBe('tag:ex,2026:entry-9');
     expect(item.url).toBe('https://cdn.example.com/shot.png');
     expect(item.resourceType).toBe(ResourceType.image);
     expect(item.mimeType).toBe('image/png');
@@ -247,7 +259,7 @@ describe('FeedConnector', () => {
 
     expect(page.items).toHaveLength(1);
     const item = page.items[0];
-    expect(item.externalId).toBe('jf-1');
+    expect(item.rawMetadata.feedItemId).toBe('jf-1');
     expect(item.url).toBe('https://cdn.example.com/a.mov');
     expect(item.resourceType).toBe(ResourceType.video);
     expect(item.authorName).toBe('Jane');
@@ -289,7 +301,20 @@ describe('FeedConnector', () => {
     const { service } = createService();
     const page = await service.sync({ filters: { feedUrl: FEED_URL } });
     expect(page.items).toHaveLength(1);
-    expect(page.items[0].externalId).toBe('item-1');
+    expect(page.items[0].rawMetadata.feedItemId).toBe('item-1');
+  });
+
+  it('returns the item GUID and its feed URL separately', async () => {
+    mockFetch.mockResolvedValue(mockResponse({ body: rssXml(singleRssItem()) }));
+    const { service } = createService();
+    const first = await service.sync({ filters: { feedUrl: FEED_URL } });
+    const repeated = await service.sync({ filters: { feedUrl: FEED_URL } });
+    const second = await service.sync({ filters: { feedUrl: 'https://example.com/other.xml' } });
+
+    expect(first.items[0].externalId).toBe('item-1');
+    expect(repeated.items[0].externalId).toBe(first.items[0].externalId);
+    expect(second.items[0].externalId).toBe(first.items[0].externalId);
+    expect(second.items[0].rawMetadata.feedUrl).toBe('https://example.com/other.xml');
   });
 
   it('pages through a large feed with offset cursors', async () => {
@@ -302,7 +327,7 @@ describe('FeedConnector', () => {
     const { service } = createService();
 
     const first = await service.sync({ filters: { feedUrl: FEED_URL }, limit: 2 });
-    expect(first.items.map((item) => item.externalId)).toEqual(['g0', 'g1']);
+    expect(first.items.map((item) => item.rawMetadata.feedItemId)).toEqual(['g0', 'g1']);
     expect(first.nextCursor).toBe('offset:2');
     expect(first.totalItems).toBe(5);
 
@@ -311,7 +336,7 @@ describe('FeedConnector', () => {
       limit: 2,
       cursor: first.nextCursor,
     });
-    expect(second.items.map((item) => item.externalId)).toEqual(['g2', 'g3']);
+    expect(second.items.map((item) => item.rawMetadata.feedItemId)).toEqual(['g2', 'g3']);
     expect(second.nextCursor).toBe('offset:4');
 
     const last = await service.sync({
@@ -319,7 +344,7 @@ describe('FeedConnector', () => {
       limit: 2,
       cursor: 'offset:4',
     });
-    expect(last.items.map((item) => item.externalId)).toEqual(['g4']);
+    expect(last.items.map((item) => item.rawMetadata.feedItemId)).toEqual(['g4']);
     expect(last.nextCursor).toBeNull();
   });
 
@@ -327,7 +352,7 @@ describe('FeedConnector', () => {
     mockFetch.mockResolvedValue(mockResponse({ body: rssXml(singleRssItem()) }));
     const { service } = createService();
     const page = await service.sync({ filters: { feedUrl: FEED_URL }, cursor: 'page-7' });
-    expect(page.items[0].externalId).toBe('item-1');
+    expect(page.items[0].rawMetadata.feedItemId).toBe('item-1');
   });
 
   it('clamps the page limit into range', async () => {
@@ -342,13 +367,39 @@ describe('FeedConnector', () => {
   it('reports non-ok responses clearly', async () => {
     const { service } = createService();
 
-    mockFetch.mockResolvedValue(mockResponse({ status: 404, body: 'nope' }));
-    await expect(service.sync({ filters: { feedUrl: FEED_URL } })).rejects.toThrow(
-      /Feed not found/,
+    mockFetch.mockResolvedValue(
+      mockResponse({ status: 404, body: 'feed-token-secret in upstream response' }),
     );
+    const notFound = service.sync({ filters: { feedUrl: FEED_URL } });
+    await expect(notFound).rejects.toThrow(/Feed not found/);
+    await expect(notFound).rejects.not.toThrow('feed-token-secret');
+    await expect(notFound).rejects.not.toThrow(FEED_URL);
 
-    mockFetch.mockResolvedValue(mockResponse({ status: 500, body: 'Internal Server Error' }));
-    await expect(service.sync({ filters: { feedUrl: FEED_URL } })).rejects.toThrow(/HTTP 500/);
+    for (const status of [401, 500]) {
+      mockFetch.mockResolvedValue(
+        mockResponse({ status, body: 'feed-token-secret in upstream response' }),
+      );
+      const result = service.sync({ filters: { feedUrl: FEED_URL } });
+      await expect(result).rejects.toThrow(`HTTP ${status}`);
+      await expect(result).rejects.not.toThrow('feed-token-secret');
+      await expect(result).rejects.not.toThrow(FEED_URL);
+    }
+  });
+
+  it('preserves retryable undici fetch errors for the sync retry policy', async () => {
+    const { service } = createService();
+    const error = new TypeError('fetch failed', {
+      cause: Object.assign(new Error('socket timed out'), { code: 'UND_ERR_CONNECT_TIMEOUT' }),
+    });
+    mockFetch.mockRejectedValue(error);
+
+    const result = service.sync({ filters: { feedUrl: FEED_URL } });
+    await expect(result).rejects.toThrow('fetch failed');
+    await expect(result).rejects.not.toThrow('socket timed out');
+    await expect(result).rejects.not.toThrow(FEED_URL);
+    await expect(result).rejects.toMatchObject({
+      cause: { code: 'UND_ERR_CONNECT_TIMEOUT' },
+    });
   });
 
   it('rejects unparsable payloads', async () => {
@@ -357,6 +408,18 @@ describe('FeedConnector', () => {
     await expect(service.sync({ filters: { feedUrl: FEED_URL } })).rejects.toThrow(
       /Failed to parse feed/,
     );
+  });
+
+  it('does not include malformed JSON response content in parse errors', async () => {
+    const secret = 'feed-token-secret';
+    mockFetch.mockResolvedValue(
+      mockResponse({ body: `{"private":"${secret}", this is malformed`, contentType: 'application/json' }),
+    );
+    const { service } = createService();
+
+    const result = service.sync({ filters: { feedUrl: FEED_URL } });
+    await expect(result).rejects.toThrow('Failed to parse feed');
+    await expect(result).rejects.not.toThrow(secret);
   });
 
   it('rejects feeds larger than the size cap', async () => {
@@ -441,7 +504,7 @@ describe('FeedConnector', () => {
     mockFetch.mockRejectedValue(new Error('socket hang up'));
 
     await expect(service.sync({ filters: { feedUrl: FEED_URL } })).rejects.toThrow(
-      /socket hang up/,
+      'Failed to fetch feed',
     );
     expect(dispatcher.close).toHaveBeenCalled();
   });

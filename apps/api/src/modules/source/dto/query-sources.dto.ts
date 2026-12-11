@@ -4,6 +4,7 @@ import { SourceType } from '../../../common/constants/enums';
 
 export class QuerySourcesDto {
   @IsOptional()
+  @Type(() => String)
   @Transform(({ value }) => {
     if (value === 'true') return true;
     if (value === 'false') return false;

@@ -44,6 +44,8 @@ async function proxy(request: Request, context: { params: Promise<{ path: string
   const headers = new Headers();
   const contentType = request.headers.get('content-type');
   if (contentType) headers.set('content-type', contentType);
+  const ifNoneMatch = request.headers.get('if-none-match');
+  if (ifNoneMatch) headers.set('if-none-match', ifNoneMatch);
   if (internalKey) headers.set('x-aurum-design-internal-key', internalKey);
   const response = await fetch(upstream, {
     method: request.method,
@@ -52,11 +54,14 @@ async function proxy(request: Request, context: { params: Promise<{ path: string
     cache: 'no-store',
   });
   const responseHeaders = new Headers();
-  for (const name of ['content-type', 'cache-control']) {
+  for (const name of ['content-type', 'cache-control', 'etag']) {
     const value = response.headers.get(name);
     if (value) responseHeaders.set(name, value);
   }
-  return new Response(response.body, { status: response.status, headers: responseHeaders });
+  return new Response(response.status === 304 ? null : response.body, {
+    status: response.status,
+    headers: responseHeaders,
+  });
 }
 
 export const GET = proxy;

@@ -12,9 +12,11 @@ import {
   Req,
   Res,
   Body,
+  Optional,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { Readable } from 'node:stream';
+import { ConfigService } from '@nestjs/config';
 import { ResourceService } from './resource.service';
 import { FileRole } from '../../common/constants/enums';
 import { SearchResourceDto } from '../search/dto/search-resource.dto';
@@ -40,10 +42,10 @@ function parseCatalogFormat(format: unknown): 'csv' | 'json' {
 }
 
 /** 统一流式响应：错误处理 + 客户端断开时销毁流，防止连接挂起 */
-function pipeStream(stream: Readable, res: Response) {
+function pipeStream(stream: Readable, res: Response, errorMessage = 'File read error') {
   stream.on('error', () => {
     if (!res.headersSent) {
-      res.status(500).json({ statusCode: 500, message: 'File read error' });
+      res.status(500).json({ statusCode: 500, message: errorMessage });
     } else {
       // 响应头已发出后流出错：关闭连接，避免客户端挂起等待
       res.destroy();
@@ -178,7 +180,10 @@ function parseRangeHeader(header: string | undefined, size: number): RangeParseR
 export class ResourceController {
   private readonly logger = new Logger(ResourceController.name);
 
-  constructor(private readonly resourceService: ResourceService) {}
+  constructor(
+    private readonly resourceService: ResourceService,
+    @Optional() private readonly config?: ConfigService,
+  ) {}
 
   /** 资源列表（分页 + 搜索 + 筛选 + 排序） */
   @Get()
@@ -229,27 +234,29 @@ export class ResourceController {
   /** 批量下载原文件 ZIP */
   @Post('batch/download')
   async batchDownload(@Body() dto: BatchResourceIdsDto, @Res() res: Response) {
-    const { stream, filename, foundResources, missingResources } =
-      await this.resourceService.createBatchDownload(dto.resourceIds);
-    res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-    res.setHeader('X-Resource-Found-Count', String(foundResources));
-    res.setHeader('X-Resource-Missing-Count', String(missingResources));
-
-    stream.on('error', () => {
-      if (!res.headersSent) {
-        res.status(500).json({ statusCode: 500, message: 'Archive generation failed' });
-      } else {
-        res.destroy();
-      }
-    });
+    // 资源查询可能耗时；客户端可能在 createBatchDownload 返回前就断开，
+    // 那时再挂 close 监听会错过事件。这里只记录状态，打包流尚未创建；
+    // 真正销毁由 await 之后的检查或 pipeStream 的 close 监听负责。
+    let clientClosed = res.destroyed;
     res.on('close', () => {
-      if (stream instanceof Readable) {
-        stream.destroy();
-      }
+      clientClosed = true;
     });
 
-    stream.pipe(res);
+    const result = await this.resourceService.createBatchDownload(dto.resourceIds);
+    const stream = result.stream;
+
+    // 查询期间已断开：没有任何消费者，销毁打包流，避免协程卡在背压上。
+    if (clientClosed || res.destroyed) {
+      stream.destroy();
+      return;
+    }
+
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);
+    res.setHeader('X-Resource-Found-Count', String(result.foundResources));
+    res.setHeader('X-Resource-Missing-Count', String(result.missingResources));
+
+    pipeStream(stream, res, 'Archive generation failed');
   }
 
   /** 批量设置分类 */
@@ -498,6 +505,22 @@ export class ResourceController {
   @Get('trash/stats')
   trashStats() {
     return this.resourceService.getTrashStats();
+  }
+
+  @Get('trash/retention')
+  trashRetention() {
+    const retentionDays = this.config?.get<number>('trash.retentionDays') ?? 0;
+    if (retentionDays <= 0) {
+      return { enabled: false, retentionDays: 0, nextCleanupAt: null };
+    }
+
+    const nextCleanup = new Date();
+    nextCleanup.setHours(24, 0, 0, 0);
+    return {
+      enabled: true,
+      retentionDays,
+      nextCleanupAt: nextCleanup.toISOString(),
+    };
   }
 
   /** 清空回收站（必须在 @Delete(':id') 之前声明，否则 :id 会先匹配 "trash"） */

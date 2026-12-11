@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { IngestionJob, Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
-import { IngestionJobStatus, IngestionJobType } from '../../../common/constants/enums';
+import { IngestionJobStatus, IngestionJobType, LocatorType } from '../../../common/constants/enums';
 import { PrismaService } from '../../prisma/prisma.service';
 
 @Injectable()
@@ -27,21 +27,89 @@ export class IngestionJobRepository {
     });
   }
 
+  /**
+   * 该来源当前排队/执行中的同步任务（不区分游标）。
+   *
+   * 同步以「链」为单位推进：每个任务最多抓 maxPages 页，结束时再排一个带下一页
+   * 游标的续排任务。手动/定时同步若只看幂等键（sourceId + cursor），链跑到第 N 页
+   * 时幂等键已不匹配，会另开一条从第 1 页开始的链，把整个来源重复抓一遍。
+   * 因此按来源单飞：已有活跃任务时直接复用它。
+   */
+  findActiveSyncBySource(sourceId: string) {
+    return this.prisma.ingestionJob.findFirst({
+      where: {
+        sourceId,
+        jobType: IngestionJobType.sync_source,
+        status: { in: [IngestionJobStatus.pending, IngestionJobStatus.processing] },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  approvePendingDownload(job: IngestionJob, request: string): Promise<boolean> {
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.ingestionJob.updateMany({
+        where: {
+          id: job.id,
+          jobType: IngestionJobType.download_file,
+          status: IngestionJobStatus.pending,
+          request: job.request,
+        },
+        data: { request },
+      });
+      if (updated.count !== 1) return false;
+      if (job.resourceId) await this.resetDownloadAttempts(tx, job.resourceId);
+      return true;
+    });
+  }
+
   create(data: {
     sourceId?: string;
     resourceId?: string;
     jobType: IngestionJobType;
     request: string;
     idempotencyKey: string;
+    resetDownloadAttempts?: boolean;
   }) {
-    return this.prisma.ingestionJob.create({
+    const { resetDownloadAttempts, ...job } = data;
+    const input = { data: { ...job, status: IngestionJobStatus.pending } };
+    if (!resetDownloadAttempts || !job.resourceId) return this.prisma.ingestionJob.create(input);
+
+    const resourceId = job.resourceId;
+    return this.prisma.$transaction(async (tx) => {
+      const created = await tx.ingestionJob.create(input);
+      await this.resetDownloadAttempts(tx, resourceId);
+      return created;
+    });
+  }
+
+  createAutomaticDownloadRetry(
+    job: { sourceId?: string; resourceId: string; request: string; idempotencyKey: string },
+    eligible: Prisma.ResourceWhereInput,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const resource = await tx.resource.findFirst({
+        where: { ...eligible, id: job.resourceId },
+        select: { id: true },
+      });
+      if (!resource) return null;
+      return tx.ingestionJob.create({
+        data: {
+          ...job,
+          jobType: IngestionJobType.download_file,
+          status: IngestionJobStatus.pending,
+        },
+      });
+    });
+  }
+
+  private resetDownloadAttempts(tx: Prisma.TransactionClient, resourceId: string) {
+    return tx.resourceLocator.updateMany({
+      where: { resourceId, locatorType: LocatorType.download },
       data: {
-        sourceId: data.sourceId,
-        resourceId: data.resourceId,
-        jobType: data.jobType,
-        request: data.request,
-        idempotencyKey: data.idempotencyKey,
-        status: IngestionJobStatus.pending,
+        downloadAttempts: 0,
+        nextDownloadAttemptAt: null,
+        automaticDownloadRetryPaused: false,
       },
     });
   }
@@ -84,18 +152,45 @@ export class IngestionJobRepository {
     leaseToken: string,
     resourceId: string | null,
     result: string,
+    sync?: {
+      sourceId: string;
+      config: string | null;
+      sourceType: string;
+      baseUrl: string | null;
+      syncHistoryRevision: number;
+      nextConfig: string;
+    },
   ): Promise<boolean> {
-    const update = await this.prisma.ingestionJob.updateMany({
-      where: { id, status: IngestionJobStatus.processing, leaseToken },
-      data: {
-        status: IngestionJobStatus.completed,
-        leaseToken: null,
-        resourceId: resourceId ?? undefined,
-        result,
-        finishedAt: new Date(),
-      },
+    const finishedAt = new Date();
+    const complete = (db: Prisma.TransactionClient) =>
+      db.ingestionJob.updateMany({
+        where: { id, status: IngestionJobStatus.processing, leaseToken },
+        data: {
+          status: IngestionJobStatus.completed,
+          leaseToken: null,
+          resourceId: resourceId ?? undefined,
+          result,
+          finishedAt,
+        },
+      });
+    if (!sync) return (await complete(this.prisma)).count === 1;
+
+    return this.prisma.$transaction(async (tx) => {
+      if ((await complete(tx)).count !== 1) return false;
+      // Advance the cursor only if the source still matches the configuration used for this sync.
+      await tx.source.updateMany({
+        where: {
+          id: sync.sourceId,
+          config: sync.config,
+          sourceType: sync.sourceType,
+          baseUrl: sync.baseUrl,
+          syncHistoryRevision: sync.syncHistoryRevision,
+        },
+        data: { config: sync.nextConfig },
+      });
+      await this.writeSourceSyncResult(tx, sync.sourceId, finishedAt, IngestionJobStatus.completed);
+      return true;
     });
-    return update.count === 1;
   }
 
   async updateProgress(id: string, leaseToken: string, result: string): Promise<boolean> {
@@ -106,19 +201,42 @@ export class IngestionJobRepository {
     return update.count === 1;
   }
 
-  async cancel(id: string): Promise<boolean> {
-    const update = await this.prisma.ingestionJob.updateMany({
-      where: {
-        id,
-        status: { in: [IngestionJobStatus.pending, IngestionJobStatus.processing] },
-      },
-      data: {
-        status: IngestionJobStatus.canceled,
-        leaseToken: null,
-        finishedAt: new Date(),
-      },
+  async cancel(id: string, syncSourceId?: string, downloadResourceId?: string): Promise<boolean> {
+    const finishedAt = new Date();
+    const cancel = (db: Prisma.TransactionClient, statuses: IngestionJobStatus[]) =>
+      db.ingestionJob.updateMany({
+        where: {
+          id,
+          status: { in: statuses },
+        },
+        data: {
+          status: IngestionJobStatus.canceled,
+          leaseToken: null,
+          finishedAt,
+        },
+      });
+    const active = [IngestionJobStatus.pending, IngestionJobStatus.processing];
+    if (downloadResourceId) {
+      return this.prisma.$transaction(async (tx) => {
+        if ((await cancel(tx, active)).count !== 1) return false;
+        await tx.resourceLocator.updateMany({
+          where: { resourceId: downloadResourceId, locatorType: LocatorType.download },
+          data: { automaticDownloadRetryPaused: true, nextDownloadAttemptAt: null },
+        });
+        return true;
+      });
+    }
+    if (!syncSourceId) {
+      return (await cancel(this.prisma, active)).count === 1;
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      if ((await cancel(tx, [IngestionJobStatus.processing])).count === 1) {
+        await this.writeSourceSyncResult(tx, syncSourceId, finishedAt, IngestionJobStatus.canceled);
+        return true;
+      }
+      return (await cancel(tx, [IngestionJobStatus.pending])).count === 1;
     });
-    return update.count === 1;
   }
 
   async isProcessing(id: string, leaseToken: string): Promise<boolean> {
@@ -134,18 +252,46 @@ export class IngestionJobRepository {
     leaseToken: string,
     errorCode: string,
     errorMessage: string,
+    syncSourceId?: string,
   ): Promise<boolean> {
-    const update = await this.prisma.ingestionJob.updateMany({
-      where: { id, status: IngestionJobStatus.processing, leaseToken },
-      data: {
-        status: IngestionJobStatus.failed,
-        leaseToken: null,
-        errorCode,
+    const finishedAt = new Date();
+    const fail = (db: Prisma.TransactionClient) =>
+      db.ingestionJob.updateMany({
+        where: { id, status: IngestionJobStatus.processing, leaseToken },
+        data: {
+          status: IngestionJobStatus.failed,
+          leaseToken: null,
+          errorCode,
+          errorMessage,
+          finishedAt,
+        },
+      });
+    if (!syncSourceId) return (await fail(this.prisma)).count === 1;
+
+    return this.prisma.$transaction(async (tx) => {
+      if ((await fail(tx)).count !== 1) return false;
+      await this.writeSourceSyncResult(
+        tx,
+        syncSourceId,
+        finishedAt,
+        IngestionJobStatus.failed,
         errorMessage,
-        finishedAt: new Date(),
-      },
+      );
+      return true;
     });
-    return update.count === 1;
+  }
+
+  private writeSourceSyncResult(
+    tx: Prisma.TransactionClient,
+    sourceId: string,
+    finishedAt: Date,
+    status: IngestionJobStatus,
+    error: string | null = null,
+  ) {
+    return tx.source.updateMany({
+      where: { id: sourceId },
+      data: { lastSyncedAt: finishedAt, lastSyncStatus: status, lastSyncError: error },
+    });
   }
 
   /**
@@ -171,7 +317,7 @@ export class IngestionJobRepository {
     return update.count === 1;
   }
 
-  async retryIfRetryable(id: string, maxRetry = 3) {
+  async retryIfRetryable(id: string, maxRetry = 3, downloadResourceId?: string) {
     const job = await this.prisma.ingestionJob.findUnique({
       where: { id },
       select: { retryCount: true, status: true },
@@ -180,24 +326,29 @@ export class IngestionJobRepository {
     if (job.status !== IngestionJobStatus.failed && job.status !== IngestionJobStatus.canceled)
       return null;
     if (job.retryCount >= maxRetry) return null;
-    const update = await this.prisma.ingestionJob.updateMany({
-      where: {
-        id,
-        status: { in: [IngestionJobStatus.failed, IngestionJobStatus.canceled] },
-        retryCount: { lt: maxRetry },
-      },
-      data: {
-        status: IngestionJobStatus.pending,
-        leaseToken: null,
-        retryCount: { increment: 1 },
-        nextRunAt: null,
-        startedAt: null,
-        finishedAt: null,
-        errorCode: null,
-        errorMessage: null,
-      },
-    });
-    return update.count === 1 ? this.prisma.ingestionJob.findUnique({ where: { id } }) : null;
+    const retry = async (tx: Prisma.TransactionClient) => {
+      const update = await tx.ingestionJob.updateMany({
+        where: {
+          id,
+          status: { in: [IngestionJobStatus.failed, IngestionJobStatus.canceled] },
+          retryCount: { lt: maxRetry },
+        },
+        data: {
+          status: IngestionJobStatus.pending,
+          leaseToken: null,
+          retryCount: { increment: 1 },
+          nextRunAt: null,
+          startedAt: null,
+          finishedAt: null,
+          errorCode: null,
+          errorMessage: null,
+        },
+      });
+      if (update.count !== 1) return null;
+      if (downloadResourceId) await this.resetDownloadAttempts(tx, downloadResourceId);
+      return tx.ingestionJob.findUnique({ where: { id } });
+    };
+    return downloadResourceId ? this.prisma.$transaction(retry) : retry(this.prisma);
   }
 
   resetStaleProcessing(staleBefore: Date) {

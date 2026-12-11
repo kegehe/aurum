@@ -103,6 +103,7 @@ model Source {
   maxConcurrency        Int       @default(4)
   requiresReview        Boolean   @default(false)
   config                String?
+  syncHistoryRevision   Int       @default(0)
   /// 定时自动同步间隔（小时）；null = 关闭，>0 = 每隔 N 小时自动拉取
   autoSyncIntervalHours Int?
   /// 下载目录（相对存储根目录的子目录，如 `civitai/foo`）；null = 默认存储布局
@@ -149,6 +150,8 @@ model ResourceLocator {
   downloadAttempts      Int       @default(0)
   /// 下次允许重试下载的时间；null 表示下一次补漏即可尝试
   nextDownloadAttemptAt DateTime?
+  /// Explicitly canceled downloads are excluded from background retries until manually resumed.
+  automaticDownloadRetryPaused Boolean @default(false)
   createdAt             DateTime  @default(now())
   updatedAt             DateTime  @updatedAt
 
@@ -168,6 +171,13 @@ model ResourceLocator {
 /// 彻底删除后判重依据就没了，下次同步会把同一条目当新资源重新下载。台账刻意不建
 /// 外键，资源删除、来源删除都不影响它，从而保证「同一条目只下载一次」。
 /// state=metadata_only 表示只记录了元数据（未下载文件），不阻止后续下载。
+model RssFeedIdentity {
+  id  String @id @default(uuid())
+  url String @unique
+
+  @@map("rss_feed_identities")
+}
+
 model SourceItemLedger {
   id            String   @id @default(uuid())
   /// 连接器类型（civitai / github / rss），与 ResourceLocator.identityUrl 的前缀一致

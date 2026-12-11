@@ -67,6 +67,23 @@ describe('SearchResourceDto', () => {
     expect(errors.map((error) => error.property)).toContain('duplicateOnly');
   });
 
+  it('查询布尔筛选在隐式转换开启时正确解析 true 和 false', async () => {
+    const fields = ['isFavorite', 'uncategorized', 'includeDeleted', 'deletedOnly'] as const;
+
+    for (const field of fields) {
+      for (const [value, expected] of [['true', true], ['false', false]] as const) {
+        const dto = plainToInstance(
+          SearchResourceDto,
+          { [field]: value },
+          { enableImplicitConversion: true },
+        );
+
+        await expect(validate(dto, { whitelist: true })).resolves.toHaveLength(0);
+        expect(dto[field]).toBe(expected);
+      }
+    }
+  });
+
   it('拒绝非法日期与负数大小', async () => {
     const errors = await validate(
       plainToInstance(

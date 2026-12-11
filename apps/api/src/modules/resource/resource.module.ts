@@ -1,4 +1,5 @@
 import { Module, forwardRef } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
 import { ResourceController } from './resource.controller';
 import { ResourceService } from './resource.service';
 import { ResourceRepository } from './repositories/resource.repository';
@@ -14,6 +15,7 @@ import { CategoryModule } from '../category/category.module';
  */
 @Module({
   imports: [
+    ConfigModule,
     FileModule,
     StorageModule,
     forwardRef(() => ProcessingModule),

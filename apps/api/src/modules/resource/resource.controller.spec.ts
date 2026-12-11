@@ -5,6 +5,7 @@ import {
   type ServerResponse,
 } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { once } from 'node:events';
 import { Readable, Writable } from 'node:stream';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
@@ -186,6 +187,40 @@ describe('ResourceController 批量下载', () => {
 
     expect(res.headers.get('x-resource-found-count')).toBe('2');
     expect(res.headers.get('x-resource-missing-count')).toBe('1');
+  });
+
+  it('查询期间客户端断开时销毁打包流且不写响应', async () => {
+    const { controller, service } = createController('image/png', 'photo.png');
+    const stream = Readable.from([Buffer.from('zip')]);
+    let markQueryStarted!: () => void;
+    const queryStarted = new Promise<void>((resolve) => {
+      markQueryStarted = resolve;
+    });
+    let resolveDownload!: (value: unknown) => void;
+    service.createBatchDownload.mockImplementation(() => {
+      markQueryStarted();
+      return new Promise((resolve) => {
+        resolveDownload = resolve;
+      });
+    });
+    const res = new FakeResponse();
+
+    const pending = controller.batchDownload({ resourceIds: ['a'] } as never, res as never);
+    await queryStarted;
+    // 查询还没返回，客户端先断开：验证提前挂上的 close 监听能记录这次断开
+    res.destroy();
+    await once(res, 'close');
+    resolveDownload({
+      stream,
+      filename: 'resources.zip',
+      foundResources: 1,
+      missingResources: 0,
+      missingResourceIds: [],
+    });
+    await pending;
+
+    expect(stream.destroyed).toBe(true);
+    expect(res.headers.size).toBe(0);
   });
 });
 

@@ -42,6 +42,9 @@ export type AssetExportFormat = 'json' | 'react' | 'css' | 'html' | 'registry' |
 /** 版本历史只展示最近 N 个；列表不再是无限增长的整表读回 */
 const VERSION_LIST_LIMIT = 100;
 
+/** Token 保存的乐观并发冲突：调用方基于的版本已经不是当前 HEAD */
+const TOKEN_VERSION_CONFLICT = 'Token 版本已发生变化，请刷新后基于最新版本重新保存';
+
 const COVER_STATUSES = new Set(['pending', 'running', 'succeeded', 'failed']);
 
 function asCoverStatus(
@@ -898,7 +901,15 @@ export class DesignAssetService {
 
   async saveTokenVersion(
     idOrSlug: string,
-    input: { content: Record<string, unknown>; summary?: string },
+    input: {
+      content: Record<string, unknown>;
+      summary?: string;
+      /**
+       * 调用方编辑时看到的版本。设置后，只有它仍是当前 HEAD 才允许落库，
+       * 避免另一个标签页基于旧版本保存时把别人刚保存的版本静默覆盖。
+       */
+      expectedBaseVersionId?: string | null;
+    },
   ): Promise<AssetDetailDto> {
     const asset = await this.get(idOrSlug);
     if (asset.format !== 'token') {
@@ -921,9 +932,40 @@ export class DesignAssetService {
       select: { id: true, versionNumber: true, contentHash: true },
     });
     if (!latest) throw new BadRequestException('Token 资产还没有可基于的版本');
+    // 事务外先挡一次：编辑器基于旧版本打开时，内容没变（与最新版同 hash）也要拒绝，
+    // 否则会把旧内容当成保存结果返回给调用方。
+    const expected = input.expectedBaseVersionId;
+    if (expected && asset.version?.id !== expected) {
+      throw new ConflictException(TOKEN_VERSION_CONFLICT);
+    }
     if (hash === latest.contentHash) return asset;
     try {
       await this.prisma.$transaction(async (tx) => {
+        let guardWhere: Prisma.DesignDocumentWhereInput = { id: asset.id };
+        if (expected) {
+          const head = await tx.designDocument.findUnique({
+            where: { id: asset.id },
+            select: {
+              currentPublishedVersionId: true,
+              versions: {
+                orderBy: { versionNumber: 'desc' },
+                take: 1,
+                select: { id: true },
+              },
+            },
+          });
+          if (!head) throw new NotFoundException('资产不存在或已被删除');
+          // 与 get() 同一套 HEAD 语义：有正式版本时是正式版本；从未发布过时以最新版本兜底。
+          const headId = head.currentPublishedVersionId ?? head.versions[0]?.id ?? null;
+          if (headId !== expected) {
+            throw new ConflictException(TOKEN_VERSION_CONFLICT);
+          }
+          // 条件更新只认刚才校验过的那个 HEAD：期间有人保存了新版本，updateMany 会失配。
+          guardWhere = {
+            id: asset.id,
+            currentPublishedVersionId: head.currentPublishedVersionId,
+          };
+        }
         const version = await tx.designVersion.create({
           data: {
             documentId: asset.id,
@@ -937,10 +979,14 @@ export class DesignAssetService {
             publishedAt: new Date(),
           },
         });
-        await tx.designDocument.update({
-          where: { id: asset.id },
+        const claimed = await tx.designDocument.updateMany({
+          where: guardWhere,
           data: { currentPublishedVersionId: version.id, status: 'published' },
         });
+        if (claimed.count !== 1) {
+          if (expected) throw new ConflictException(TOKEN_VERSION_CONFLICT);
+          throw new NotFoundException('资产不存在或已被删除');
+        }
       });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
@@ -1179,8 +1225,8 @@ export class DesignAssetService {
     return value;
   }
 
-  async getCover(idOrSlug: string) {
-    return this.snapshots.getCover(idOrSlug);
+  async getCover(idOrSlug: string, ifNoneMatch?: string) {
+    return this.snapshots.getCover(idOrSlug, ifNoneMatch);
   }
 
   async captureSnapshot(idOrSlug: string) {

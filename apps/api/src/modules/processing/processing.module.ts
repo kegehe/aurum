@@ -10,6 +10,7 @@ import { VideoCoverGenerator } from './processors/video-cover-generator.processo
 import { TextExtractor } from './processors/text-extractor.processor';
 import { ProcessorRegistry } from './processor-registry';
 import { TempCleanupCron } from './temp-cleanup-cron';
+import { TrashCleanupCron } from './trash-cleanup-cron';
 import { ResourceModule } from '../resource/resource.module';
 import { FileModule } from '../file/file.module';
 import { StorageModule } from '../storage/storage.module';
@@ -45,6 +46,7 @@ import { StorageModule } from '../storage/storage.module';
     // 注册 + 定时清理
     ProcessorRegistry,
     TempCleanupCron,
+    TrashCleanupCron,
   ],
   exports: [JOB_SCHEDULER, ProcessingJobRepository],
 })

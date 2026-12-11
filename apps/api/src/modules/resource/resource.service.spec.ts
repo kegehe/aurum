@@ -1,6 +1,8 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { ZipArchive } from 'archiver';
 import { describe, expect, it, vi } from 'vitest';
+import { once } from 'node:events';
 import { Readable } from 'node:stream';
 import {
   AcquisitionMode,
@@ -49,11 +51,13 @@ function createService() {
     findByIdWithRelations: vi.fn(),
     findWithFilesByIds: vi.fn(),
     findDeletedWithFiles: vi.fn(),
+    findDeletedWithFilesBefore: vi.fn(),
     findIds: vi.fn(),
     findCatalogBatch: vi.fn(),
     findMany: vi.fn(),
-    getTrashFileUsage: vi.fn(),
+    getTrashReclaimableStats: vi.fn(),
     deleteDeleted: vi.fn(),
+    deleteDeletedBefore: vi.fn(),
     findById: vi.fn(),
     restore: vi.fn(),
     softDelete: vi.fn(),
@@ -94,7 +98,80 @@ function createService() {
   return { service, resourceRepo, fileRepo, categoryRepo, storage, scheduler, searchService };
 }
 
+describe('ResourceService RSS provenance redaction', () => {
+  it('removes legacy feed credentials from resource details and feed locators', async () => {
+    const { service, resourceRepo } = createService();
+    const feedUrl = 'https://example.com/feed.xml?token=fixture-secret';
+    resourceRepo.findByIdWithRelations.mockResolvedValue({
+      id: 'resource-1',
+      sizeBytes: 0n,
+      files: [],
+      locators: [
+        { id: 'feed-locator', url: feedUrl, contentLength: null },
+        { id: 'item-locator', url: 'https://example.com/item' , contentLength: null },
+      ],
+      provenance: [
+        {
+          id: 'provenance-1',
+          connectorType: 'rss',
+          rawMetadata: JSON.stringify({ feedUrl, kind: 'feed_item' }),
+        },
+      ],
+      duplicateOfId: null,
+      duplicateOf: null,
+    });
+
+    const result = await service.findById('resource-1');
+
+    expect(result.provenance[0].rawMetadata).not.toContain('fixture-secret');
+    expect(result.locators.map((locator) => locator.id)).toEqual(['item-locator']);
+  });
+});
+
 describe('ResourceService batch operations', () => {
+  it('limits retention cleanup to resources older than the cutoff', async () => {
+    const { service, resourceRepo, storage } = createService();
+    const cutoff = new Date('2026-01-01T00:00:00.000Z');
+    resourceRepo.findDeletedWithFilesBefore.mockResolvedValue([
+      { id: 'expired', files: [{ storagePath: 'originals/expired.bin' }] },
+    ]);
+    resourceRepo.deleteDeletedBefore.mockResolvedValue(1);
+    storage.delete.mockResolvedValue(undefined);
+
+    await expect(service.emptyTrash({ olderThan: cutoff })).resolves.toEqual({
+      deletedResources: 1,
+      deletedFiles: 1,
+      skippedResources: 0,
+    });
+
+    expect(resourceRepo.findDeletedWithFilesBefore).toHaveBeenCalledWith(cutoff);
+    expect(resourceRepo.findDeletedWithFiles).not.toHaveBeenCalled();
+    expect(resourceRepo.deleteDeletedBefore).toHaveBeenCalledWith('expired', cutoff);
+    expect(resourceRepo.deleteDeleted).not.toHaveBeenCalled();
+    expect(storage.delete).toHaveBeenCalledWith('originals/expired.bin');
+  });
+
+  it('keeps files when the resource no longer meets the retention cutoff at delete time', async () => {
+    const { service, resourceRepo, storage } = createService();
+    const cutoff = new Date('2026-01-01T00:00:00.000Z');
+    resourceRepo.findDeletedWithFilesBefore.mockResolvedValue([
+      { id: 'restored-and-deleted-again', files: [{ storagePath: 'originals/new.bin' }] },
+    ]);
+    resourceRepo.deleteDeletedBefore.mockResolvedValue(0);
+
+    await expect(service.emptyTrash({ olderThan: cutoff })).resolves.toMatchObject({
+      deletedResources: 0,
+      deletedFiles: 0,
+      skippedResources: 1,
+    });
+
+    expect(resourceRepo.deleteDeletedBefore).toHaveBeenCalledWith(
+      'restored-and-deleted-again',
+      cutoff,
+    );
+    expect(storage.delete).not.toHaveBeenCalled();
+  });
+
   it('returns success and failure counts for batch category changes', async () => {
     const { service, resourceRepo, categoryRepo } = createService();
     categoryRepo.findById.mockResolvedValue({ id: 'cat-1', name: 'Design' });
@@ -204,6 +281,193 @@ describe('ResourceService batch operations', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     expect(storage.getStream).not.toHaveBeenCalled();
+  });
+
+  it('keeps concurrently open file streams bounded for large batches', async () => {
+    const { service, resourceRepo, storage } = createService();
+    const count = 2000;
+    const ids = Array.from({ length: count }, (_, index) => `r${index}`);
+    resourceRepo.findActiveOriginalFiles.mockResolvedValue(
+      ids.map((id, index) => ({
+        id,
+        title: `Resource ${index}`,
+        originalFilename: `file-${index}.txt`,
+        files: [
+          {
+            storagePath: `originals/${index}.txt`,
+            mimeType: 'text/plain',
+            extension: 'txt',
+          },
+        ],
+      })),
+    );
+
+    // 模拟真实驱动的行为：getStream 返回时文件句柄就已打开，流结束/销毁才释放。
+    let openHandles = 0;
+    let peakHandles = 0;
+    storage.getStream.mockImplementation(async () => {
+      openHandles += 1;
+      peakHandles = Math.max(peakHandles, openHandles);
+      return new Readable({
+        read() {
+          this.push(Buffer.from('content'));
+          this.push(null);
+        },
+        destroy(error, callback) {
+          openHandles -= 1;
+          callback(error);
+        },
+      });
+    });
+
+    const result = await service.createBatchDownload(ids);
+    const archive = await readStream(result.stream);
+
+    // 全部条目都写进了压缩包（EOCD 偏移 10 为条目总数）
+    const eocd = archive.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+    expect(archive.readUInt16LE(eocd + 10)).toBe(count);
+    // 关键回归：同时打开的文件句柄必须是常量，而不是随选择量线性增长。
+    // 修复前这里会接近 2000，足以在任何平台上触发 EMFILE。
+    expect(peakHandles).toBeLessThanOrEqual(4);
+    expect(openHandles).toBe(0);
+  }, 30_000);
+
+  it('releases the file stream when the client disconnects during getStream', async () => {
+    const { service, resourceRepo, storage } = createService();
+    resourceRepo.findActiveOriginalFiles.mockResolvedValue([
+      { id: 'r1', title: 'First', originalFilename: 'a.txt', files: [{ storagePath: 'a.txt' }] },
+    ]);
+
+    let resolveStream!: (stream: Readable) => void;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let readCalls = 0;
+    const openedStream = new Readable({
+      read() {
+        readCalls += 1;
+        // 永不结束：如果它被 append 并开始消费，就不会自动销毁，能暴露泄漏
+        this.push(Buffer.alloc(1024));
+      },
+      destroy(error, callback) {
+        // 模拟 createReadStream：open 尚未完成时 destroy，挂起的打开失败
+        // 仍会在稍后以 'error' 发出；没有兜底监听会变成未捕获异常。
+        setImmediate(() => {
+          this.emit('error', Object.assign(new Error('late open failure'), { code: 'ENOENT' }));
+        });
+        callback(error);
+      },
+    });
+    storage.getStream.mockImplementation(() => {
+      markStarted();
+      return new Promise<Readable>((resolve) => {
+        resolveStream = resolve;
+      });
+    });
+
+    const result = await service.createBatchDownload(['r1']);
+    // 等打包循环真正进入 getStream，再模拟客户端断开
+    await started;
+    result.stream.destroy();
+    resolveStream(openedStream);
+    // 等打包协程真正销毁这条流；固定延时在负载高时会抖，改成等 close 事件
+    await once(openedStream, 'close');
+    // 等销毁后挂起的打开失败发出：没有兜底监听会变成未捕获异常
+    await new Promise((resolve) => setImmediate(resolve));
+
+    // getStream 之后才打开的句柄也要立刻释放：必须从未被读取，且被显式销毁。
+    // 只断言 destroyed 不够——流若被 append，archiver 读空后 autoDestroy 也会置 true。
+    expect(readCalls).toBe(0);
+    expect(openedStream.destroyed).toBe(true);
+  });
+
+  it('destroys the in-flight file stream when the client disconnects mid-entry', async () => {
+    const { service, resourceRepo, storage } = createService();
+    resourceRepo.findActiveOriginalFiles.mockResolvedValue([
+      { id: 'r1', title: 'First', originalFilename: 'a.bin', files: [{ storagePath: 'a.bin' }] },
+    ]);
+    let markRead!: () => void;
+    const readStarted = new Promise<void>((resolve) => {
+      markRead = resolve;
+    });
+    const openedStream = new Readable({
+      read() {
+        markRead();
+        // 持续有数据但永不结束，模拟正在读取的大文件
+        this.push(Buffer.alloc(1024));
+      },
+    });
+    storage.getStream.mockResolvedValue(openedStream);
+
+    const result = await service.createBatchDownload(['r1']);
+    await readStarted;
+    // 客户端取消时 controller 会 destroy 输出流，此时条目还在读取中
+    result.stream.destroy();
+    await once(openedStream, 'close');
+
+    expect(openedStream.destroyed).toBe(true);
+  });
+
+  it('stops waiting for finalize when the client disconnects during central directory write', async () => {
+    const { service, resourceRepo, storage } = createService();
+    resourceRepo.findActiveOriginalFiles.mockResolvedValue([
+      { id: 'r1', title: 'Only', originalFilename: 'a.txt', files: [{ storagePath: 'a.txt' }] },
+    ]);
+    storage.getStream.mockResolvedValue(Readable.from(['content']));
+
+    let markFinalizeStarted!: () => void;
+    const finalizeStarted = new Promise<void>((resolve) => {
+      markFinalizeStarted = resolve;
+    });
+    // 让 finalize 永不 settle，模拟大压缩包中央目录写入被背压卡住
+    const finalizeSpy = vi.spyOn(ZipArchive.prototype, 'finalize').mockImplementation(() => {
+      markFinalizeStarted();
+      return new Promise<void>(() => undefined);
+    });
+    const abortSpy = vi.spyOn(ZipArchive.prototype, 'abort');
+
+    try {
+      const result = await service.createBatchDownload(['r1']);
+      // 必须消费输出，条目才能写完并进入 finalize
+      result.stream.resume();
+      await finalizeStarted;
+      // 收尾阶段客户端断开：修复前协程会一直等 finalize
+      result.stream.destroy();
+
+      // 修复后会与输出 close 赛跑并 abort，而不是永久挂起
+      await vi.waitFor(() => expect(abortSpy).toHaveBeenCalled());
+      // abort 单独调用不会结束 Transform；必须同时 destroy 才能拆掉
+      expect((abortSpy.mock.contexts[0] as ZipArchive).destroyed).toBe(true);
+    } finally {
+      finalizeSpy.mockRestore();
+      abortSpy.mockRestore();
+    }
+  }, 10_000);
+
+  it('propagates errors emitted mid-stream without crashing the process', async () => {
+    const { service, resourceRepo, storage } = createService();
+    resourceRepo.findActiveOriginalFiles.mockResolvedValue([
+      { id: 'r1', title: 'First', originalFilename: 'a.txt', files: [{ storagePath: 'a.txt' }] },
+    ]);
+    storage.getStream.mockImplementation(() => {
+      let pushed = false;
+      return new Readable({
+        read() {
+          if (!pushed) {
+            pushed = true;
+            this.push(Buffer.from('partial'));
+          } else {
+            // 文件在读取途中被删除 / 磁盘报错，真实驱动会以 error 事件结束
+            this.destroy(new Error('disk read failed'));
+          }
+        },
+      });
+    });
+
+    const result = await service.createBatchDownload(['r1']);
+
+    await expect(readStream(result.stream)).rejects.toThrow('disk read failed');
   });
 
   it('keeps the skipped manifest filename when a resource uses the same name', async () => {
@@ -712,60 +976,60 @@ describe('ResourceService batch operations', () => {
     });
   });
 
-  it('deduplicates shared files and excludes files still used by active resources', async () => {
+  it('returns the aggregated trash stats and stringifies the byte total', async () => {
     const { service, resourceRepo, fileRepo } = createService();
-    resourceRepo.getTrashFileUsage.mockResolvedValue({
+    // 去重与「仍被正常资源引用」的排除都在仓储的聚合 SQL 里，这里只做透传
+    resourceRepo.getTrashReclaimableStats.mockResolvedValue({
       resourceCount: 3,
-      files: [
-        // a 被两条回收站资源共用 → 只计一次
-        { resourceId: 'r1', storagePath: 'originals/a.png', sizeBytes: 100n },
-        { resourceId: 'r2', storagePath: 'originals/a.png', sizeBytes: 100n },
-        // b 只属于回收站资源 → 可回收
-        { resourceId: 'r1', storagePath: 'originals/b.png', sizeBytes: 200n },
-        // c 仍被正常资源引用 → 不可回收
-        { resourceId: 'r1', storagePath: 'originals/c.png', sizeBytes: 300n },
-      ],
+      fileCount: 2,
+      totalSizeBytes: 300n,
     });
-    fileRepo.findStoragePathReferences.mockResolvedValue(
-      new Map([
-        ['originals/a.png', new Set(['r1', 'r2'])],
-        ['originals/b.png', new Set(['r1'])],
-        ['originals/c.png', new Set(['r1', 'active'])],
-      ]),
-    );
 
     await expect(service.getTrashStats()).resolves.toEqual({
       resourceCount: 3,
       fileCount: 2,
       totalSizeBytes: '300',
     });
+    // 统计不再逐路径反查引用
+    expect(fileRepo.findStoragePathReferences).not.toHaveBeenCalled();
   });
 
   it('returns zero reclaimable size for an empty trash', async () => {
-    const { service, resourceRepo, fileRepo } = createService();
-    resourceRepo.getTrashFileUsage.mockResolvedValue({ resourceCount: 0, files: [] });
+    const { service, resourceRepo } = createService();
+    resourceRepo.getTrashReclaimableStats.mockResolvedValue({
+      resourceCount: 0,
+      fileCount: 0,
+      totalSizeBytes: 0n,
+    });
 
     await expect(service.getTrashStats()).resolves.toEqual({
       resourceCount: 0,
       fileCount: 0,
       totalSizeBytes: '0',
     });
-    expect(fileRepo.findStoragePathReferences).not.toHaveBeenCalled();
   });
 
   it('reuses trash stats within the TTL instead of rescanning on every fetch', async () => {
     const { service, resourceRepo } = createService();
-    resourceRepo.getTrashFileUsage.mockResolvedValue({ resourceCount: 1, files: [] });
+    resourceRepo.getTrashReclaimableStats.mockResolvedValue({
+      resourceCount: 1,
+      fileCount: 0,
+      totalSizeBytes: 0n,
+    });
 
     await service.getTrashStats();
     await service.getTrashStats();
 
-    expect(resourceRepo.getTrashFileUsage).toHaveBeenCalledTimes(1);
+    expect(resourceRepo.getTrashReclaimableStats).toHaveBeenCalledTimes(1);
   });
 
   it('invalidates the trash stats cache after a restore', async () => {
     const { service, resourceRepo } = createService();
-    resourceRepo.getTrashFileUsage.mockResolvedValue({ resourceCount: 1, files: [] });
+    resourceRepo.getTrashReclaimableStats.mockResolvedValue({
+      resourceCount: 1,
+      fileCount: 0,
+      totalSizeBytes: 0n,
+    });
     resourceRepo.findById.mockResolvedValue({ id: 'r1' });
     resourceRepo.restore.mockResolvedValue({ id: 'r1', deletedAt: null });
 
@@ -774,33 +1038,41 @@ describe('ResourceService batch operations', () => {
     await service.getTrashStats();
 
     // 用户自己的恢复操作必须立刻反映到统计里，不能等 TTL 过期
-    expect(resourceRepo.getTrashFileUsage).toHaveBeenCalledTimes(2);
+    expect(resourceRepo.getTrashReclaimableStats).toHaveBeenCalledTimes(2);
   });
 
   it('does not cache a stats read that raced with an invalidation', async () => {
     const { service, resourceRepo } = createService();
-    let resolveUsage!: (value: { resourceCount: number; files: never[] }) => void;
-    resourceRepo.getTrashFileUsage.mockReturnValue(
+    let resolveStats!: (value: {
+      resourceCount: number;
+      fileCount: number;
+      totalSizeBytes: bigint;
+    }) => void;
+    resourceRepo.getTrashReclaimableStats.mockReturnValue(
       new Promise((resolve) => {
-        resolveUsage = resolve;
+        resolveStats = resolve;
       }),
     );
 
     const pending = service.getTrashStats();
     // 计算尚未返回时回收站发生变化
     service.invalidateTrashStats();
-    resolveUsage({ resourceCount: 1, files: [] });
+    resolveStats({ resourceCount: 1, fileCount: 0, totalSizeBytes: 0n });
     await expect(pending).resolves.toEqual({
       resourceCount: 1,
       fileCount: 0,
       totalSizeBytes: '0',
     });
 
-    resourceRepo.getTrashFileUsage.mockResolvedValue({ resourceCount: 0, files: [] });
+    resourceRepo.getTrashReclaimableStats.mockResolvedValue({
+      resourceCount: 0,
+      fileCount: 0,
+      totalSizeBytes: 0n,
+    });
     await service.getTrashStats();
 
     // 失效前发起的那次计算不能被写回缓存
-    expect(resourceRepo.getTrashFileUsage).toHaveBeenCalledTimes(2);
+    expect(resourceRepo.getTrashReclaimableStats).toHaveBeenCalledTimes(2);
   });
 
   it('reprocesses a resource and returns the active processing status', async () => {

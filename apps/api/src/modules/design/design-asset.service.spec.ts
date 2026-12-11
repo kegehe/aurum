@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DesignAssetService } from './design-asset.service';
+import { canonicalJson, contentHash } from './design-content';
 
 function makeService(overrides: Record<string, unknown> = {}) {
   const prisma = {
@@ -49,6 +50,34 @@ function makeSaveHarness(head: unknown) {
     id: 'doc-1',
     format: 'package',
     manifest,
+    status: 'published',
+    version: { id: 'v1' },
+  };
+  vi.spyOn(harness.service, 'get').mockResolvedValue(asset as never);
+  harness.prisma.designVersion.findFirst.mockResolvedValue({
+    id: 'v1',
+    versionNumber: 1,
+    contentHash: 'hash-v1',
+  });
+  harness.prisma.designVersion.create.mockResolvedValue({ id: 'v2', versionNumber: 2 });
+  harness.prisma.designDocument.findUnique.mockResolvedValue(head);
+  harness.prisma.designDocument.updateMany.mockResolvedValue({ count: 1 });
+  return harness;
+}
+
+/** 合法且不触发对比度门禁的 Token 内容（没有语义色对，检查结果是 undeterminable） */
+const TOKEN_CONTENT = {
+  tokenSchemaVersion: 'aurum.tokens.v1',
+  tokens: { color: { primary: { $type: 'color', $value: '#112233' } } },
+};
+
+/** saveTokenVersion 的最小 Token 资产：页面打开时看到的是 v1 */
+function makeTokenSaveHarness(head: unknown) {
+  const harness = makeService();
+  const asset = {
+    id: 'doc-1',
+    kind: 'theme',
+    format: 'token',
     status: 'published',
     version: { id: 'v1' },
   };
@@ -277,6 +306,123 @@ describe('DesignAssetService', () => {
         expectedBaseVersionId: 'v1',
       }),
     ).rejects.toThrow('正式版本已发生变化');
+  });
+
+  it('Token 基于过期的版本保存会被拒绝，且不落库', async () => {
+    // 页面基于 v1 打开，另一个标签页已保存出 v2
+    const { service, prisma } = makeTokenSaveHarness({
+      currentPublishedVersionId: 'v2',
+      versions: [{ id: 'v2' }],
+    });
+
+    await expect(
+      service.saveTokenVersion('doc-1', {
+        content: TOKEN_CONTENT,
+        expectedBaseVersionId: 'v1',
+      }),
+    ).rejects.toThrow('Token 版本已发生变化');
+    expect(prisma.designVersion.create).not.toHaveBeenCalled();
+    expect(prisma.designDocument.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('Token 基准已过期时，即使内容与最新版相同也拒绝', async () => {
+    // 不拒绝的话会把旧内容当成保存结果返回，编辑器随后又基于旧版本继续保存
+    const { service, prisma } = makeTokenSaveHarness({
+      currentPublishedVersionId: 'v2',
+      versions: [{ id: 'v2' }],
+    });
+    prisma.designVersion.findFirst.mockResolvedValue({
+      id: 'v2',
+      versionNumber: 2,
+      contentHash: contentHash(canonicalJson(TOKEN_CONTENT)),
+    });
+    vi.spyOn(service, 'get').mockResolvedValue({
+      id: 'doc-1',
+      kind: 'theme',
+      format: 'token',
+      status: 'published',
+      version: { id: 'v2' },
+    } as never);
+
+    await expect(
+      service.saveTokenVersion('doc-1', {
+        content: TOKEN_CONTENT,
+        expectedBaseVersionId: 'v1',
+      }),
+    ).rejects.toThrow('Token 版本已发生变化');
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('Token 基准版本仍是 HEAD 时保存成功，并用条件更新认领指针', async () => {
+    const { service, prisma } = makeTokenSaveHarness({
+      currentPublishedVersionId: 'v1',
+      versions: [{ id: 'v1' }],
+    });
+
+    await service.saveTokenVersion('doc-1', {
+      content: TOKEN_CONTENT,
+      expectedBaseVersionId: 'v1',
+    });
+
+    expect(prisma.designVersion.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        documentId: 'doc-1',
+        versionNumber: 2,
+        baseVersionId: 'v1',
+        format: 'token',
+      }),
+    });
+    expect(prisma.designDocument.updateMany).toHaveBeenCalledWith({
+      where: { id: 'doc-1', currentPublishedVersionId: 'v1' },
+      data: { currentPublishedVersionId: 'v2', status: 'published' },
+    });
+  });
+
+  it('从未发布过的 Token 以最新版本作为 HEAD，保存不会被误判过期', async () => {
+    const { service, prisma } = makeTokenSaveHarness({
+      currentPublishedVersionId: null,
+      versions: [{ id: 'v1' }],
+    });
+
+    await service.saveTokenVersion('doc-1', {
+      content: TOKEN_CONTENT,
+      expectedBaseVersionId: 'v1',
+    });
+
+    expect(prisma.designDocument.updateMany).toHaveBeenCalledWith({
+      where: { id: 'doc-1', currentPublishedVersionId: null },
+      data: { currentPublishedVersionId: 'v2', status: 'published' },
+    });
+  });
+
+  it('Token 指针在检查后、认领前被并发改动时保存失败', async () => {
+    const { service, prisma } = makeTokenSaveHarness({
+      currentPublishedVersionId: 'v1',
+      versions: [{ id: 'v1' }],
+    });
+    prisma.designDocument.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(
+      service.saveTokenVersion('doc-1', {
+        content: TOKEN_CONTENT,
+        expectedBaseVersionId: 'v1',
+      }),
+    ).rejects.toThrow('Token 版本已发生变化');
+  });
+
+  it('不传基准版本时 Token 保存保持原有行为', async () => {
+    const { service, prisma } = makeTokenSaveHarness({
+      currentPublishedVersionId: 'v1',
+      versions: [{ id: 'v1' }],
+    });
+
+    await service.saveTokenVersion('doc-1', { content: TOKEN_CONTENT });
+
+    expect(prisma.designDocument.findUnique).not.toHaveBeenCalled();
+    expect(prisma.designDocument.updateMany).toHaveBeenCalledWith({
+      where: { id: 'doc-1' },
+      data: { currentPublishedVersionId: 'v2', status: 'published' },
+    });
   });
 
   it('有 motion 声明的组件在列表里标记为可播放动效', () => {

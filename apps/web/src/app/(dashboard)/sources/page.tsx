@@ -118,6 +118,50 @@ function parseSyncProgress(job: IngestionJobItem): SyncProgress | null {
   }
 }
 
+type SyncMode = 'auto_download' | 'manual_review' | 'downloads_disabled';
+
+function sourceAllowedModes(source: SourceItem): string[] {
+  return source.allowedModes.split(',').map((mode) => mode.trim());
+}
+
+function sourceSyncMode(source: SourceItem): SyncMode {
+  const modes = sourceAllowedModes(source);
+  if (source.requiresReview && (modes.includes('mirror_file') || modes.includes('metadata_only'))) {
+    return 'manual_review';
+  }
+  return modes.includes('mirror_file') ? 'auto_download' : 'downloads_disabled';
+}
+
+function sourceSyncFields(source: SourceItem) {
+  let config;
+  try {
+    config = source.config ? JSON.parse(source.config) : null;
+  } catch {
+    config = null;
+  }
+  const defaultLimit = source.sourceType === 'github' ? 30 : source.sourceType === 'rss' ? 50 : 100;
+  return {
+    sort: config?.filters?.sort ?? config?.sort ?? 'Newest',
+    period: config?.filters?.period ?? config?.period ?? 'AllTime',
+    nsfw: config?.filters?.nsfw ?? config?.nsfw ?? false,
+    repo: typeof config?.repo === 'string' ? config.repo : '',
+    limit: String(config?.limit ?? defaultLimit),
+    maxPages: String(config?.maxPages ?? 1),
+  };
+}
+
+/**
+ * 表单里的数量/页数 → 正整数。
+ *
+ * 下拉里可能出现非预设的历史值（直接来自 config），Number('abc') 是 NaN，
+ * JSON.stringify 会把它变成 null，后端 @IsInt/@Min(1) 整条 PATCH 都会 400。
+ * 解析不出正整数时返回 undefined，由调用方决定回退默认值还是不带这个字段。
+ */
+function parsePositiveInt(value: string): number | undefined {
+  const parsed = Number.parseInt(value, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
 export default function SourcesPage() {
   const [sources, setSources] = useState<SourceItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -136,9 +180,7 @@ export default function SourcesPage() {
   const [formDownloadInterval, setFormDownloadInterval] = useState('1000');
 
   // Civitai 配置：获取方式 / 排序 / 时间范围 / NSFW / 每次数量 / 页数
-  const [formSyncMode, setFormSyncMode] = useState<'auto_download' | 'metadata_only'>(
-    'auto_download',
-  );
+  const [formSyncMode, setFormSyncMode] = useState<SyncMode>('auto_download');
   const [formCivitaiSort, setFormCivitaiSort] = useState('Newest');
   const [formCivitaiPeriod, setFormCivitaiPeriod] = useState('AllTime');
   const [formCivitaiNsfw, setFormCivitaiNsfw] = useState(false);
@@ -296,49 +338,15 @@ export default function SourcesPage() {
     setFormDownloadInterval(
       String(Math.min(60000, Math.max(0, source.downloadIntervalMs ?? 1000))),
     );
-    // 获取方式：需要人工审核 = 仅保存元数据，否则自动下载文件/图片
-    setFormSyncMode(source.requiresReview ? 'metadata_only' : 'auto_download');
-    // 重置 Civitai 配置，然后按需从 config 解析
-    setFormCivitaiSort('Newest');
-    setFormCivitaiPeriod('AllTime');
-    setFormCivitaiNsfw(false);
-    setFormGithubRepo('');
-    setFormAllowSnapshot(
-      (source.allowedModes ?? '').split(',').some((mode) => mode.trim() === 'archive_snapshot'),
-    );
-    setFormLimit('100');
-    setFormMaxPages('1');
-    if (source.sourceType === 'civitai' && source.config) {
-      try {
-        const config = JSON.parse(source.config);
-        setFormCivitaiSort(config.filters?.sort ?? config.sort ?? 'Newest');
-        setFormCivitaiPeriod(config.filters?.period ?? config.period ?? 'AllTime');
-        setFormCivitaiNsfw(config.filters?.nsfw ?? config.nsfw ?? false);
-        setFormLimit(String(config.limit ?? 100));
-        setFormMaxPages(String(config.maxPages ?? 1));
-      } catch {
-        // keep defaults
-      }
-    }
-    if (source.sourceType === 'github' && source.config) {
-      try {
-        const config = JSON.parse(source.config);
-        setFormGithubRepo(typeof config.repo === 'string' ? config.repo : '');
-        setFormLimit(String(config.limit ?? 30));
-        setFormMaxPages(String(config.maxPages ?? 1));
-      } catch {
-        // keep defaults
-      }
-    }
-    if (source.sourceType === 'rss' && source.config) {
-      try {
-        const config = JSON.parse(source.config);
-        setFormLimit(String(config.limit ?? 50));
-        setFormMaxPages(String(config.maxPages ?? 1));
-      } catch {
-        // keep defaults
-      }
-    }
+    setFormSyncMode(sourceSyncMode(source));
+    const syncFields = sourceSyncFields(source);
+    setFormCivitaiSort(syncFields.sort);
+    setFormCivitaiPeriod(syncFields.period);
+    setFormCivitaiNsfw(syncFields.nsfw);
+    setFormGithubRepo(syncFields.repo);
+    setFormLimit(syncFields.limit);
+    setFormMaxPages(syncFields.maxPages);
+    setFormAllowSnapshot(sourceAllowedModes(source).includes('archive_snapshot'));
     // 定时自动同步间隔是独立的 DB 字段（非 civitai config）
     setFormAutoSyncInterval(
       source.autoSyncIntervalHours && source.autoSyncIntervalHours > 0
@@ -350,90 +358,27 @@ export default function SourcesPage() {
     setDialogOpen(true);
   };
 
-  const buildConfig = (existingConfig?: string | null): string | undefined => {
-    if (formSourceType === 'civitai') {
-      // 编辑时：仅当筛选条件（sort/period/nsfw）未变化时保留 cursor，
-      // 否则 cursor 与新的筛选不匹配（civitai 的 cursor 绑定排序/范围），应从头拉取。
-      // limit / maxPages 变更不影响 cursor，总是写入。
-      let cursor: string | undefined;
-      let existingSort: string | undefined;
-      let existingPeriod: string | undefined;
-      let existingNsfw: boolean | undefined;
-      if (existingConfig) {
-        try {
-          const parsed = JSON.parse(existingConfig);
-          if (typeof parsed.cursor === 'string') cursor = parsed.cursor;
-          // 兼容历史嵌套 filters 格式：sort/period/nsfw 可能在 parsed.filters 里
-          const filters = (parsed.filters ?? {}) as Record<string, unknown>;
-          if (typeof parsed.sort === 'string') existingSort = parsed.sort;
-          else if (typeof filters.sort === 'string') existingSort = filters.sort;
-          if (typeof parsed.period === 'string') existingPeriod = parsed.period;
-          else if (typeof filters.period === 'string') existingPeriod = filters.period;
-          if (typeof parsed.nsfw === 'boolean') existingNsfw = parsed.nsfw;
-          else if (typeof filters.nsfw === 'boolean') existingNsfw = filters.nsfw;
-        } catch {
-          // malformed config — ignore
-        }
-      }
-      const filtersChanged =
-        (existingSort !== undefined && existingSort !== formCivitaiSort) ||
-        (existingPeriod !== undefined && existingPeriod !== formCivitaiPeriod) ||
-        (existingNsfw !== undefined && existingNsfw !== formCivitaiNsfw);
-      const limit = Number.parseInt(formLimit, 10);
-      const maxPages = Number.parseInt(formMaxPages, 10);
-      return JSON.stringify({
-        sort: formCivitaiSort,
-        period: formCivitaiPeriod,
-        nsfw: formCivitaiNsfw,
-        limit: Number.isFinite(limit) && limit > 0 ? limit : 100,
-        maxPages: Number.isFinite(maxPages) && maxPages > 0 ? maxPages : 1,
-        ...(cursor && !filtersChanged ? { cursor } : {}),
-      });
-    }
-    if (formSourceType === 'github') {
-      // 编辑时保留分页游标；仓库变化则从头拉取
-      let cursor: string | undefined;
-      let existingRepo: string | undefined;
-      if (existingConfig) {
-        try {
-          const parsed = JSON.parse(existingConfig);
-          if (typeof parsed.cursor === 'string') cursor = parsed.cursor;
-          if (typeof parsed.repo === 'string') existingRepo = parsed.repo;
-        } catch {
-          // malformed config — ignore
-        }
-      }
-      const repo = formGithubRepo.trim();
-      const limit = Number.parseInt(formLimit, 10);
-      const maxPages = Number.parseInt(formMaxPages, 10);
-      return JSON.stringify({
-        repo,
-        limit: Number.isFinite(limit) && limit > 0 ? Math.min(limit, 100) : 30,
-        maxPages: Number.isFinite(maxPages) && maxPages > 0 ? maxPages : 1,
-        ...(cursor && existingRepo === repo ? { cursor } : {}),
-      });
-    }
-    if (formSourceType === 'rss') {
-      // Feed 的游标是本次拉取结果里的切片偏移，Feed 地址（Base URL）一变就从头来
-      let cursor: string | undefined;
-      if (existingConfig) {
-        try {
-          const parsed = JSON.parse(existingConfig);
-          if (typeof parsed.cursor === 'string') cursor = parsed.cursor;
-        } catch {
-          // malformed config — ignore
-        }
-      }
-      const limit = Number.parseInt(formLimit, 10);
-      const maxPages = Number.parseInt(formMaxPages, 10);
-      const feedUrlChanged = (editingSource?.baseUrl ?? '') !== formBaseUrl.trim();
-      return JSON.stringify({
-        limit: Number.isFinite(limit) && limit > 0 ? Math.min(limit, 200) : 50,
-        maxPages: Number.isFinite(maxPages) && maxPages > 0 ? maxPages : 1,
-        ...(cursor && !feedUrlChanged ? { cursor } : {}),
-      });
-    }
-    return undefined;
+  const buildConfig = (): string => {
+    const limit = parsePositiveInt(formLimit);
+    const maxPages = parsePositiveInt(formMaxPages);
+    const pagination = {
+      limit:
+        limit === undefined
+          ? formSourceType === 'github'
+            ? 30
+            : formSourceType === 'rss'
+              ? 50
+              : 100
+          : Math.min(limit, formSourceType === 'github' ? 100 : 200),
+      maxPages: maxPages ?? 1,
+    };
+    return JSON.stringify({
+      ...pagination,
+      ...(formSourceType === 'civitai'
+        ? { sort: formCivitaiSort, period: formCivitaiPeriod, nsfw: formCivitaiNsfw }
+        : {}),
+      ...(formSourceType === 'github' ? { repo: formGithubRepo.trim() } : {}),
+    });
   };
 
   const handleSave = async () => {
@@ -446,27 +391,38 @@ export default function SourcesPage() {
       toast.error('RSS 来源需要在 Base URL 填写 Feed 地址');
       return;
     }
-    // 仅同步型来源按表单重写 config；其它类型保留原有 config，
-    // 避免编辑（改个名字）时误把已有 config（如同步 cursor）清空。
-    const config = isSyncSource
-      ? buildConfig(editingSource?.config)
-      : (editingSource?.config ?? undefined);
-    // 获取方式决定 allowedModes / requiresReview（仅同步型来源生效；
-    // link_only 始终保留，链接导入功能依赖它）。maxConcurrency 只对同步有意义，
-    // 一并放进 syncPolicy，避免编辑非同步来源时误改这个死字段。
-    const metadataOnly = formSyncMode === 'metadata_only';
+    const existingSyncFields = editingSource && sourceSyncFields(editingSource);
+    const replacesSyncConfig =
+      !existingSyncFields ||
+      formSourceType !== editingSource?.sourceType ||
+      (formSourceType === 'civitai' &&
+        (formCivitaiSort !== existingSyncFields.sort ||
+          formCivitaiPeriod !== existingSyncFields.period ||
+          formCivitaiNsfw !== existingSyncFields.nsfw)) ||
+      (formSourceType === 'github' && formGithubRepo.trim() !== existingSyncFields.repo.trim());
+    const config = isSyncSource && replacesSyncConfig ? buildConfig() : undefined;
+    // 只提交确实改动的分页字段；值解析不出正整数时不提交（保持原值），
+    // 避免把 null 发给后端导致整条 PATCH 400。
+    const changedLimit =
+      existingSyncFields && formLimit !== existingSyncFields.limit
+        ? parsePositiveInt(formLimit)
+        : undefined;
+    const changedMaxPages =
+      existingSyncFields && formMaxPages !== existingSyncFields.maxPages
+        ? parsePositiveInt(formMaxPages)
+        : undefined;
+    const paginationChanges =
+      isSyncSource && existingSyncFields && !replacesSyncConfig
+        ? {
+            syncLimit:
+              changedLimit === undefined
+                ? undefined
+                : Math.min(changedLimit, formSourceType === 'github' ? 100 : 200),
+            syncMaxPages: changedMaxPages,
+          }
+        : {};
     const syncPolicy = isSyncSource
       ? {
-          // Metadata-only sources do not download during sync, but a user may
-          // explicitly review an item and mirror it later from its detail page.
-          allowedModes: [
-            ...(metadataOnly
-              ? ['link_only', 'metadata_only', 'mirror_file']
-              : ['link_only', 'mirror_file']),
-            // 页面快照只在用户显式点「生成快照」时抓取，来源需先放行该采集方式
-            ...(formAllowSnapshot ? ['archive_snapshot'] : []),
-          ].join(','),
-          requiresReview: metadataOnly,
           // 与输入框 min=1/max=10 及后端 DTO 约束保持一致，避免 0 或超限值落库
           maxConcurrency: Math.min(10, Math.max(1, parseInt(formMaxConcurrency) || 4)),
           rateLimitPerMinute: Math.min(1000, Math.max(1, parseInt(formRateLimit) || 30)),
@@ -491,11 +447,22 @@ export default function SourcesPage() {
         await updateSource(editingSource.id, {
           name: formName.trim(),
           slug: formSlug.trim(),
-          sourceType: formSourceType,
-          baseUrl: formBaseUrl.trim() || null,
-          enabled: formEnabled,
+          sourceType: formSourceType === editingSource.sourceType ? undefined : formSourceType,
+          baseUrl:
+            formBaseUrl.trim() === (editingSource.baseUrl ?? '')
+              ? undefined
+              : formBaseUrl.trim() || null,
+          ...(formEnabled !== editingSource.enabled ? { enabled: formEnabled } : {}),
           ...syncPolicy,
-          config: config ?? null,
+          ...(isSyncSource && formSyncMode !== sourceSyncMode(editingSource)
+            ? { syncDownloadMode: formSyncMode }
+            : {}),
+          ...(isSyncSource &&
+          formAllowSnapshot !== sourceAllowedModes(editingSource).includes('archive_snapshot')
+            ? { allowSnapshot: formAllowSnapshot }
+            : {}),
+          config,
+          ...paginationChanges,
           autoSyncIntervalHours,
           downloadCategoryId,
         });
@@ -509,6 +476,17 @@ export default function SourcesPage() {
           baseUrl: formBaseUrl.trim() || undefined,
           enabled: formEnabled,
           ...syncPolicy,
+          ...(isSyncSource
+            ? {
+                allowedModes: [
+                  'link_only',
+                  ...(formSyncMode !== 'auto_download' ? ['metadata_only'] : []),
+                  ...(formSyncMode !== 'downloads_disabled' ? ['mirror_file'] : []),
+                  ...(formAllowSnapshot ? ['archive_snapshot'] : []),
+                ].join(','),
+                requiresReview: formSyncMode === 'manual_review',
+              }
+            : {}),
           config,
           autoSyncIntervalHours: autoSyncIntervalHours ?? undefined,
           ...(downloadCategoryId ? { downloadCategoryId } : {}),
@@ -578,9 +556,17 @@ export default function SourcesPage() {
           const items = data.itemsProcessed ?? 0;
           const downloaded = data.downloadedCount ?? 0;
           const failed = data.failedCount ?? 0;
+          const skipped = data.skippedCount ?? 0;
           const parts = [`已同步 ${items} 条`];
           if (downloaded > 0) parts.push(`下载 ${downloaded}`);
           if (failed > 0) parts.push(`失败 ${failed}`);
+          if (skipped > 0) parts.push(`跳过下载 ${skipped}`);
+          // 每个任务只抓 maxPages 页；还有下一页时后端会排续排任务接着抓，
+          // 不在这里提示的话用户会以为整个来源已经同步完了。
+          // 以 hasMore 为准：连接器没推进游标时 nextCursor 仍非空，但不会续排。
+          if (data.hasMore === true) {
+            parts.push('剩余内容在后台继续同步');
+          }
           detail = parts.join('，');
         } catch {
           // 解析失败时只显示通用文案
@@ -724,9 +710,10 @@ export default function SourcesPage() {
             </Badge>
           );
         }
-        return s.requiresReview ? (
+        const mode = sourceSyncMode(s);
+        return mode !== 'auto_download' ? (
           <Badge variant="secondary" className="text-xs">
-            仅元数据
+            {mode === 'manual_review' ? '审核后下载' : '禁止下载'}
           </Badge>
         ) : (
           <Badge variant="default" className="text-xs">
@@ -851,7 +838,7 @@ export default function SourcesPage() {
       header: '操作',
       className: 'w-48 text-right',
       render: (s) => (
-        <div className="flex justify-end gap-1">
+        <div className="flex flex-wrap justify-end gap-1">
           {SYNC_SOURCE_TYPES.has(s.sourceType) && activeSyncJobs[s.id] ? (
             <Button
               variant="ghost"
@@ -859,9 +846,11 @@ export default function SourcesPage() {
               onClick={() => handleStopSync(s)}
               disabled={stoppingSyncSourceIds.includes(s.id)}
               title="停止下载"
-              className="text-destructive hover:text-destructive"
+              aria-label={`停止下载：${s.name}`}
+              className="gap-1 px-2 text-destructive hover:text-destructive"
             >
               <Square className="h-3.5 w-3.5" />
+              <span>停止</span>
             </Button>
           ) : (
             SYNC_SOURCE_TYPES.has(s.sourceType) && (
@@ -871,8 +860,11 @@ export default function SourcesPage() {
                 onClick={() => handleSync(s)}
                 disabled={!s.enabled}
                 title="开始下载"
+                aria-label={`开始下载：${s.name}`}
+                className="gap-1 px-2"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
+                <span>下载</span>
               </Button>
             )
           )}
@@ -881,8 +873,11 @@ export default function SourcesPage() {
             size="sm"
             onClick={() => handleToggleEnabled(s)}
             title={s.enabled ? '禁用' : '启用'}
+            aria-label={`${s.enabled ? '禁用' : '启用'}来源：${s.name}`}
+            className="gap-1 px-2"
           >
             {s.enabled ? <PowerOff className="h-3.5 w-3.5" /> : <Power className="h-3.5 w-3.5" />}
+            <span>{s.enabled ? '禁用' : '启用'}</span>
           </Button>
           {SYNC_SOURCE_TYPES.has(s.sourceType) && (
             <Button
@@ -891,8 +886,11 @@ export default function SourcesPage() {
               onClick={() => handleRetryFailedDownloads(s)}
               disabled={retryingFailedSourceIds.includes(s.id)}
               title="重试下载失败的远程资源（最多 200 条）"
+              aria-label={`重试下载失败的远程资源：${s.name}`}
+              className="gap-1 px-2"
             >
               <RotateCcw className="h-3.5 w-3.5" />
+              <span>重试</span>
             </Button>
           )}
           {SYNC_SOURCE_TYPES.has(s.sourceType) && (
@@ -901,8 +899,11 @@ export default function SourcesPage() {
               size="sm"
               onClick={() => setResetTarget(s)}
               title="清除下载记录（允许重新下载已删除的条目）"
+              aria-label={`清除下载记录：${s.name}`}
+              className="gap-1 px-2"
             >
               <History className="h-3.5 w-3.5" />
+              <span>清除记录</span>
             </Button>
           )}
           <Button variant="ghost" size="sm" onClick={() => openEdit(s)}>
@@ -1046,9 +1047,7 @@ export default function SourcesPage() {
                     <Label className="text-xs">获取方式</Label>
                     <Select
                       value={formSyncMode}
-                      onValueChange={(value) =>
-                        setFormSyncMode(value as 'auto_download' | 'metadata_only')
-                      }
+                      onValueChange={(value) => setFormSyncMode(value as SyncMode)}
                     >
                       <SelectTrigger className="h-8 text-xs">
                         <SelectValue />
@@ -1057,7 +1056,8 @@ export default function SourcesPage() {
                         <SelectItem value="auto_download">
                           {formSourceType === 'civitai' ? '自动下载图片' : '自动下载文件'}
                         </SelectItem>
-                        <SelectItem value="metadata_only">仅保存元数据</SelectItem>
+                        <SelectItem value="manual_review">仅同步元数据，可审核后下载</SelectItem>
+                        <SelectItem value="downloads_disabled">仅同步元数据，禁止下载</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
@@ -1202,6 +1202,11 @@ export default function SourcesPage() {
                     </Select>
                   </div>
                 </div>
+                {/* 同步按链推进：单个任务只抓「同步页数」页，抓完自动排下一个任务接着抓，
+                    所以这里描述的是每个任务的分片大小，不是一次点击的总量。 */}
+                <p className="text-[11px] text-muted-foreground">
+                  同步页数是单个任务抓取的页数；抓完会自动继续，直到整个来源同步完成。
+                </p>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <Label className="text-xs">定时自动同步</Label>
@@ -1311,6 +1316,7 @@ export default function SourcesPage() {
         }}
         title="清除下载记录"
         description={`清除来源 "${resetTarget?.name}" 的远端条目台账，并重置翻页游标（否则已翻过的页不会再被抓到）。清除后这些条目在下次同步时会重新下载；未被清除的已下载条目仍会被跳过。`}
+        variant="destructive"
         confirmLabel="清除"
         onConfirm={handleClearSyncHistory}
       />

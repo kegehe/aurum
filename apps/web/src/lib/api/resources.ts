@@ -18,6 +18,7 @@ import type {
   EmptyTrashProgress,
   EmptyTrashResult,
   TrashStats,
+  TrashRetentionPolicy,
 } from '../types';
 
 /** 资源列表（分页 + 搜索 + 筛选 + 排序） */
@@ -410,6 +411,10 @@ export function permanentDeleteResource(
 /** 回收站统计：已删除资源数 / 可回收文件数 / 可释放空间 */
 export function getTrashStats(): Promise<TrashStats> {
   return get('/resources/trash/stats');
+}
+
+export function getTrashRetentionPolicy(): Promise<TrashRetentionPolicy> {
+  return get('/resources/trash/retention');
 }
 
 /**

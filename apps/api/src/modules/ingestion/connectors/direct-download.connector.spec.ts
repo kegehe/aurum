@@ -35,8 +35,8 @@ function createDeps(
   };
   const storage = {
     generateKey: vi.fn(
-      (role: string, hash: string, _variant?: string, ext?: string) =>
-        `${role}s/ab/cd/${hash}.${ext}`,
+      (role: string, hash: string, variant?: string, ext?: string) =>
+        `${role}s/ab/cd/${hash}.${variant}.${ext}`,
     ),
     put: vi.fn(async (_key: string, stream: NodeJS.ReadableStream) => {
       // 与真实驱动一样消费可读流：否则未读的 Readable 会在 finally 的 unlink 之后
@@ -117,7 +117,9 @@ describe('DirectDownloadConnector', () => {
 
     const sha256 = createHash('sha256').update(CONTENT).digest('hex');
     expect(result).toEqual({
-      storageKey: `originals/ab/cd/${sha256}.jpg`,
+      storageKey: expect.stringMatching(
+        new RegExp(`^originals/ab/cd/${sha256}\\.[0-9a-f-]+\\.jpg$`),
+      ),
       sha256,
       mimeType: 'image/jpeg',
       extension: 'jpg',
@@ -126,6 +128,22 @@ describe('DirectDownloadConnector', () => {
     });
     expect(deps.storage.put).toHaveBeenCalled();
     expect(deps.dispatcher.close).toHaveBeenCalled();
+  });
+
+  it('gives concurrent download attempts separate storage keys for identical bytes', async () => {
+    const deps = createDeps();
+    mockFetch.mockImplementation(async () => response({ contentType: 'image/jpeg' }));
+    const input = { url: URL_UNDER_TEST, expectedResourceType: 'image' };
+
+    const [first, second] = await Promise.all([
+      deps.connector.download(input),
+      deps.connector.download(input),
+    ]);
+
+    expect(first.sha256).toBe(second.sha256);
+    expect(first.storageKey).not.toBe(second.storageKey);
+    expect(deps.storage.put).toHaveBeenCalledWith(first.storageKey, expect.anything());
+    expect(deps.storage.put).toHaveBeenCalledWith(second.storageKey, expect.anything());
   });
 
   it('prefixes the storage key with the source download directory', async () => {
@@ -161,6 +179,30 @@ describe('DirectDownloadConnector', () => {
       deps.connector.download({ url: 'not a url', expectedResourceType: 'image' }),
     ).rejects.toThrow(/Invalid download URL/);
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects URLs containing embedded credentials', async () => {
+    const deps = createDeps();
+
+    await expect(
+      deps.connector.download({
+        url: 'https://user:secret@cdn.example.com/files/photo.jpg',
+        expectedResourceType: 'image',
+      }),
+    ).rejects.toThrow('Credentials in download URLs are not allowed');
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects redirects containing embedded credentials', async () => {
+    const deps = createDeps();
+    mockFetch.mockResolvedValueOnce(
+      response({ status: 302, location: 'https://user:secret@cdn.example.com/redirected.jpg' }),
+    );
+
+    await expect(
+      deps.connector.download({ url: URL_UNDER_TEST, expectedResourceType: 'image' }),
+    ).rejects.toThrow('Credentials in download URLs are not allowed');
+    expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
   it('surfaces non-ok responses as HTTP status errors', async () => {

@@ -163,6 +163,255 @@ describe('SourceService', () => {
   });
 
   describe('updateSource', () => {
+    it.each([
+      ['{"repo":"owner/repo","limit":60,"cursor":"2"}', '{"repo":"owner/repo","limit":60}'],
+      ['{"repo":"owner/other","limit":30,"cursor":"2"}', '{"repo":"owner/other","limit":30}'],
+      [
+        '{"repo":"owner/repo","limit":30,"maxPages":4,"cursor":"2"}',
+        '{"repo":"owner/repo","limit":30,"maxPages":4,"cursor":"2"}',
+      ],
+    ])('applies GitHub cursor rules to a full config update (%s)', async (config, expected) => {
+      const { service, sourceRepo } = createService();
+      const source = {
+        sourceType: SourceType.github,
+        baseUrl: null,
+        config: '{"repo":"owner/repo","limit":30,"cursor":"2"}',
+      };
+      sourceRepo.findById.mockResolvedValue(source);
+
+      await service.updateSource('source-1', { config });
+
+      expect(sourceRepo.update).toHaveBeenCalledWith(
+        'source-1',
+        expect.objectContaining({ config: expected }),
+        source,
+      );
+    });
+    it('clears the old RSS cursor when the effective feed URL changes', async () => {
+      const { service, sourceRepo } = createService();
+      const source = {
+        sourceType: SourceType.rss,
+        baseUrl: 'https://example.com/old.xml',
+        config: '{"limit":10,"cursor":"offset:50"}',
+      };
+      sourceRepo.findById.mockResolvedValue(source);
+
+      await service.updateSource('source-1', { baseUrl: 'https://example.com/new.xml' });
+
+      expect(sourceRepo.update).toHaveBeenCalledWith(
+        'source-1',
+        expect.objectContaining({
+          baseUrl: 'https://example.com/new.xml',
+          config: '{"limit":10}',
+        }),
+        source,
+      );
+    });
+
+    it('preserves the RSS cursor when its configured feed override remains unchanged', async () => {
+      const { service, sourceRepo } = createService();
+      const source = {
+        sourceType: SourceType.rss,
+        baseUrl: 'https://example.com/old.xml',
+        config: '{"filters":{"feedUrl":"https://example.com/custom.xml"},"cursor":"offset:50"}',
+      };
+      sourceRepo.findById.mockResolvedValue(source);
+
+      await service.updateSource('source-1', { baseUrl: 'https://example.com/new.xml' });
+
+      expect(sourceRepo.update).toHaveBeenCalledWith(
+        'source-1',
+        expect.objectContaining({ config: undefined }),
+        source,
+      );
+    });
+
+    it.each([
+      [
+        '{"sort":"Newest","period":"AllTime","nsfw":false,"cursor":"abc"}',
+        '{"sort":"MostFavorited","period":"AllTime","nsfw":false,"cursor":"abc"}',
+        '{"sort":"MostFavorited","period":"AllTime","nsfw":false}',
+      ],
+      [
+        '{"filters":{"sort":"Newest","period":"AllTime","nsfw":false},"cursor":"abc"}',
+        '{"filters":{"sort":"Newest","period":"Day","nsfw":false},"cursor":"abc"}',
+        '{"filters":{"sort":"Newest","period":"Day","nsfw":false}}',
+      ],
+    ])('clears the Civitai cursor when sync filters change', async (before, config, expected) => {
+      const { service, sourceRepo } = createService();
+      const source = {
+        sourceType: SourceType.civitai,
+        baseUrl: null,
+        config: before,
+      };
+      sourceRepo.findById.mockResolvedValue(source);
+
+      await service.updateSource('source-1', { config });
+
+      expect(sourceRepo.update).toHaveBeenCalledWith(
+        'source-1',
+        expect.objectContaining({ config: expected }),
+        source,
+      );
+    });
+
+    it('reapplies a page-count change on top of the latest cursor', async () => {
+      const { service, sourceRepo } = createService();
+      const before = {
+        sourceType: SourceType.github,
+        baseUrl: null,
+        config: '{"repo":"owner/repo","cursor":"2"}',
+      };
+      const after = { ...before, config: '{"repo":"owner/repo","cursor":"3"}' };
+      sourceRepo.findById.mockResolvedValueOnce(before).mockResolvedValueOnce(after);
+      sourceRepo.update.mockRejectedValueOnce(
+        new Prisma.PrismaClientKnownRequestError('Config changed', {
+          code: 'P2025',
+          clientVersion: '5.22.0',
+        }),
+      );
+
+      await service.updateSource('source-1', { syncMaxPages: 5 });
+
+      expect(sourceRepo.update).toHaveBeenNthCalledWith(
+        2,
+        'source-1',
+        expect.objectContaining({
+          config: '{"repo":"owner/repo","cursor":"3","maxPages":5}',
+        }),
+        after,
+      );
+    });
+
+    it.each([SourceType.github, SourceType.rss])(
+      'updates page size with the correct cursor semantics for %s',
+      async (sourceType) => {
+        const { service, sourceRepo } = createService();
+        const source = { sourceType, baseUrl: null, config: '{"limit":30,"cursor":"2"}' };
+        sourceRepo.findById.mockResolvedValue(source);
+
+        await service.updateSource('source-1', { syncLimit: 50 });
+
+        expect(sourceRepo.update).toHaveBeenCalledWith(
+          'source-1',
+          expect.objectContaining({
+            config: sourceType === SourceType.github ? '{"limit":50}' : '{"limit":50,"cursor":"2"}',
+          }),
+          source,
+        );
+      },
+    );
+    it('clamps API page-size updates to the GitHub connector limit', async () => {
+      const { service, sourceRepo } = createService();
+      const source = {
+        sourceType: SourceType.github,
+        baseUrl: null,
+        config: '{"repo":"owner/repo","limit":30,"cursor":"2"}',
+      };
+      sourceRepo.findById.mockResolvedValue(source);
+
+      await service.updateSource('source-1', { syncLimit: 150 });
+
+      expect(sourceRepo.update).toHaveBeenCalledWith(
+        'source-1',
+        expect.objectContaining({ config: '{"repo":"owner/repo","limit":100}' }),
+        source,
+      );
+    });
+
+    it('reapplies legacy policy fields after a concurrent config update', async () => {
+      const { service, sourceRepo } = createService();
+      const initial = {
+        sourceType: SourceType.github,
+        baseUrl: null,
+        config: '{"repo":"owner/repo","cursor":"2"}',
+        allowedModes: 'link_only,metadata_only',
+        requiresReview: false,
+      };
+      const latest = {
+        ...initial,
+        config: '{"repo":"owner/repo","cursor":"3"}',
+        allowedModes: 'link_only,metadata_only,archive_snapshot',
+      };
+      sourceRepo.findById.mockResolvedValueOnce(initial).mockResolvedValueOnce(latest);
+      sourceRepo.update.mockRejectedValueOnce(
+        new Prisma.PrismaClientKnownRequestError('Config changed', {
+          code: 'P2025',
+          clientVersion: '5.22.0',
+        }),
+      );
+
+      await service.updateSource('source-1', {
+        config: '{"repo":"owner/other","cursor":"stale"}',
+        allowedModes: 'link_only,mirror_file',
+        requiresReview: false,
+      });
+
+      expect(sourceRepo.update).toHaveBeenNthCalledWith(
+        2,
+        'source-1',
+        expect.objectContaining({
+          config: '{"repo":"owner/other"}',
+          allowedModes: 'link_only,mirror_file',
+          requiresReview: false,
+        }),
+        latest,
+      );
+    });
+    it('reapplies a snapshot-only change on top of concurrent download revocation', async () => {
+      const { service, sourceRepo } = createService();
+      const original = { allowedModes: 'link_only,mirror_file', requiresReview: false };
+      const revoked = { allowedModes: 'link_only,metadata_only', requiresReview: false };
+      sourceRepo.findById.mockResolvedValueOnce(original).mockResolvedValueOnce(revoked);
+      sourceRepo.update
+        .mockRejectedValueOnce(
+          new Prisma.PrismaClientKnownRequestError('Policy changed', {
+            code: 'P2025',
+            clientVersion: '5.22.0',
+          }),
+        )
+        .mockResolvedValueOnce({ allowedModes: 'link_only,metadata_only,archive_snapshot' });
+
+      await expect(
+        service.updateSource('source-1', { allowSnapshot: true }),
+      ).resolves.toMatchObject({
+        allowedModes: 'link_only,metadata_only,archive_snapshot',
+      });
+      expect(sourceRepo.update).toHaveBeenNthCalledWith(
+        1,
+        'source-1',
+        expect.objectContaining({
+          allowedModes: 'link_only,mirror_file,archive_snapshot',
+        }),
+        original,
+      );
+      expect(sourceRepo.update).toHaveBeenNthCalledWith(
+        2,
+        'source-1',
+        expect.objectContaining({
+          allowedModes: 'link_only,metadata_only,archive_snapshot',
+          requiresReview: undefined,
+        }),
+        revoked,
+      );
+    });
+
+    it('removes snapshot-only permission without enabling legacy reviewed mirror', async () => {
+      const { service, sourceRepo } = createService();
+      const original = { allowedModes: 'archive_snapshot', requiresReview: true };
+      sourceRepo.findById.mockResolvedValue(original);
+
+      await service.updateSource('source-1', { allowSnapshot: false });
+
+      expect(sourceRepo.update).toHaveBeenCalledWith(
+        'source-1',
+        expect.objectContaining({
+          allowedModes: 'metadata_only',
+          requiresReview: false,
+        }),
+        original,
+      );
+    });
     it('rejects updating a non-existent source', async () => {
       const { service, sourceRepo } = createService();
       sourceRepo.findById.mockResolvedValue(null);

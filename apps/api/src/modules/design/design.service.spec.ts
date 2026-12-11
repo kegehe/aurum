@@ -732,7 +732,11 @@ describe('DesignService.composeAuto', () => {
 
     const result = await service.composeAuto({ intent: '悬停会发光的磨砂按钮' });
 
-    expect(result).toEqual({ taskId: 'task-1', themeDocumentId: DOCUMENT_ID });
+    expect(result).toEqual({
+      taskId: 'task-1',
+      themeDocumentId: DOCUMENT_ID,
+      bootstrappedTheme: null,
+    });
     const data = prisma.designTask.create.mock.calls[0][0].data;
     expect(data.taskType).toBe('ai_compose');
     const input = JSON.parse(data.input);
@@ -804,10 +808,103 @@ describe('DesignService.composeAuto', () => {
     expect(declarations['max-width']).toBe('311px');
   });
 
-  it('refuses to invent a palette when the library has none', async () => {
-    const { service } = build(null);
+  /**
+   * 库里一套配色都没有（全新安装）时的兜底。
+   *
+   * 这是给外行用的主入口：不能要求他们先去高级模式装一套配色，第一次点生成就得
+   * 能用。`composeRecipe` 走真实实现——默认配方必须真的编译得出来；一键发布只验
+   * 编排，发布链本身由 `composeAndPublish` 的用例覆盖。
+   */
+  describe('库里没有配色时', () => {
+    const INSTALLED = {
+      published: true,
+      documentId: DOCUMENT_ID,
+      versionId: VERSION_ID,
+      candidateId: 'candidate-1',
+      taskId: 'render-1',
+    };
 
-    await expect(service.composeAuto({ intent: '冷色按钮' })).rejects.toThrow('配色');
+    function buildWithoutTheme(publish: ReturnType<typeof vi.fn>) {
+      const { service, prisma } = build(null);
+      const internals = service as never as {
+        composeAndPublish: ReturnType<typeof vi.fn>;
+      };
+      internals.composeAndPublish = publish;
+      return { service, prisma, internals };
+    }
+
+    it('自动装上内置默认配色，并用它当基底继续生成', async () => {
+      const publish = vi.fn().mockResolvedValue(INSTALLED);
+      const { service, prisma, internals } = buildWithoutTheme(publish);
+
+      const result = await service.composeAuto({ intent: '冷色按钮' });
+
+      expect(result).toEqual({
+        taskId: 'task-1',
+        themeDocumentId: DOCUMENT_ID,
+        // 前端靠这个字段告诉用户"多出了一套配色"，不能漏
+        bootstrappedTheme: { documentId: DOCUMENT_ID, name: '靛蓝商务' },
+      });
+      expect(internals.composeAndPublish).toHaveBeenCalledTimes(1);
+      const published = publish.mock.calls[0][0];
+      expect(published).toMatchObject({ kind: 'theme', slug: 'palette-indigo', name: '靛蓝商务' });
+      // 真的编译出了内置配方，而不是塞了一个空壳给发布链
+      expect(published.content.tokens.color.primary.$value).toBe('#1f6feb');
+      // 装完必须接着生成：基底钉的就是刚装的那套
+      const input = JSON.parse(prisma.designTask.create.mock.calls[0][0].data.input);
+      expect(input.themeDocumentId).toBe(DOCUMENT_ID);
+      expect(input.bases.component.dependencies).toEqual([
+        { documentId: DOCUMENT_ID, versionId: VERSION_ID },
+      ]);
+    });
+
+    it('并发的另一个请求已经装好时不重复安装，也不谎报', async () => {
+      const publish = vi.fn().mockRejectedValue(new ConflictException('slug 已存在'));
+      const { service, prisma, internals } = buildWithoutTheme(publish);
+      // 第一次查是"没有"，slug 撞了之后再查就有了：那是并发请求刚装好的
+      prisma.designDocument.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({
+          id: DOCUMENT_ID,
+          name: '靛蓝商务',
+          currentPublishedVersionId: VERSION_ID,
+        });
+
+      const result = await service.composeAuto({ intent: '冷色按钮' });
+
+      expect(internals.composeAndPublish).toHaveBeenCalledTimes(1);
+      expect(result.themeDocumentId).toBe(DOCUMENT_ID);
+      // 本次什么都没写，不能让用户以为多出了一套配色
+      expect(result.bootstrappedTheme).toBeNull();
+    });
+
+    it('同名配色已被归档时换一个标识装新的，不复活归档的那套', async () => {
+      const publish = vi
+        .fn()
+        .mockRejectedValueOnce(new ConflictException('slug 已存在'))
+        .mockResolvedValueOnce(INSTALLED);
+      const { service, internals } = buildWithoutTheme(publish);
+
+      const result = await service.composeAuto({ intent: '冷色按钮' });
+
+      expect(internals.composeAndPublish).toHaveBeenCalledTimes(2);
+      const retrySlug = publish.mock.calls[1][0].slug as string;
+      expect(retrySlug).toMatch(/^palette-indigo-[0-9a-f]{8}$/);
+      expect(result.bootstrappedTheme).toEqual({ documentId: DOCUMENT_ID, name: '靛蓝商务' });
+    });
+
+    it('内置配色过不了门禁时如实报错，且不留下生成任务', async () => {
+      const publish = vi.fn().mockResolvedValue({
+        published: false,
+        gate: { errors: ['对比度不足 3.1:1'], contrasts: [], undeterminable: [] },
+      });
+      const { service, prisma } = buildWithoutTheme(publish);
+
+      await expect(service.composeAuto({ intent: '冷色按钮' })).rejects.toThrow(
+        '内置默认配色「靛蓝商务」没有通过发布门禁：对比度不足 3.1:1',
+      );
+      expect(prisma.designTask.create).not.toHaveBeenCalled();
+    });
   });
 });
 

@@ -1,0 +1,1 @@
+ALTER TABLE "sources" ADD COLUMN "syncHistoryRevision" INTEGER NOT NULL DEFAULT 0;

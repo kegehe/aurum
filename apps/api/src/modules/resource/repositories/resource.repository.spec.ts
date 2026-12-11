@@ -1,4 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { mkdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import * as path from 'node:path';
+import { PrismaClient } from '@prisma/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ResourceRepository } from './resource.repository';
 
 function createRepository() {
@@ -8,6 +13,7 @@ function createRepository() {
       findFirst: vi.fn(),
       updateMany: vi.fn(),
       count: vi.fn(),
+      deleteMany: vi.fn(),
     },
     resourceFile: {
       findMany: vi.fn(),
@@ -158,39 +164,113 @@ describe('ResourceRepository findNeighbor', () => {
   });
 });
 
-describe('ResourceRepository getTrashFileUsage', () => {
-  it('returns the trash resource count and raw file rows', async () => {
+describe('ResourceRepository deleteDeletedBefore', () => {
+  it('rechecks the cutoff as part of the permanent-delete query', async () => {
     const { repository, prisma } = createRepository();
-    prisma.resource.count.mockResolvedValue(2);
-    prisma.resourceFile.findMany.mockResolvedValue([
-      { resourceId: 'r1', storagePath: 'originals/a.png', sizeBytes: 1024n },
-      { resourceId: 'r2', storagePath: 'originals/a.png', sizeBytes: 1024n },
-    ]);
+    prisma.resource.deleteMany.mockResolvedValue({ count: 1 });
+    const cutoff = new Date('2026-01-01T00:00:00.000Z');
 
-    await expect(repository.getTrashFileUsage()).resolves.toEqual({
-      resourceCount: 2,
-      files: [
-        { resourceId: 'r1', storagePath: 'originals/a.png', sizeBytes: 1024n },
-        { resourceId: 'r2', storagePath: 'originals/a.png', sizeBytes: 1024n },
-      ],
+    await expect(repository.deleteDeletedBefore('resource-1', cutoff)).resolves.toBe(1);
+
+    expect(prisma.resource.deleteMany).toHaveBeenCalledWith({
+      where: { id: 'resource-1', deletedAt: { not: null, lte: cutoff } },
     });
-    expect(prisma.resource.count).toHaveBeenCalledWith({
-      where: { deletedAt: { not: null } },
+  });
+});
+
+describe('ResourceRepository findDeletedWithFilesBefore', () => {
+  it('queries only deleted resources at or before the retention cutoff', async () => {
+    const { repository, prisma } = createRepository();
+    const cutoff = new Date('2026-01-01T00:00:00.000Z');
+    prisma.resource.findMany.mockResolvedValue([]);
+
+    await repository.findDeletedWithFilesBefore(cutoff);
+
+    expect(prisma.resource.findMany).toHaveBeenCalledWith({
+      where: { deletedAt: { not: null, lte: cutoff } },
+      include: { files: { select: { storagePath: true } } },
+      orderBy: { deletedAt: 'asc' },
     });
-    expect(prisma.resourceFile.findMany).toHaveBeenCalledWith({
-      where: { resource: { deletedAt: { not: null } } },
-      select: { resourceId: true, storagePath: true, sizeBytes: true },
+  });
+});
+
+describe('ResourceRepository getTrashReclaimableStats', () => {
+  let dir: string;
+  let prisma: PrismaClient;
+  let repository: ResourceRepository;
+
+  // 去重与「仍有活动引用」的判断都在 SQL 里，mock $queryRaw 的测试覆盖不到，
+  // SQL 写错时会静默返回错误数字，所以用临时 SQLite 库跑真实 SQL。
+  beforeEach(async () => {
+    dir = path.join(tmpdir(), `aurum-trash-stats-${randomUUID()}`);
+    await mkdir(dir, { recursive: true });
+    prisma = new PrismaClient({
+      datasourceUrl: `file:${path.join(dir, 'trash.db').split(path.sep).join('/')}`,
+    });
+    repository = new ResourceRepository(prisma as never);
+    await prisma.$executeRawUnsafe(
+      'CREATE TABLE "resources" ("id" TEXT PRIMARY KEY, "deletedAt" DATETIME)',
+    );
+    await prisma.$executeRawUnsafe(
+      'CREATE TABLE "resource_files" ("id" TEXT PRIMARY KEY, "resourceId" TEXT NOT NULL, "storagePath" TEXT NOT NULL, "sizeBytes" BIGINT NOT NULL)',
+    );
+  });
+
+  afterEach(async () => {
+    await prisma.$disconnect();
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  async function addResource(id: string, deleted: boolean) {
+    const deletedAt = deleted ? new Date().toISOString() : null;
+    await prisma.$executeRaw`INSERT INTO "resources" ("id", "deletedAt") VALUES (${id}, ${deletedAt})`;
+  }
+
+  async function addFile(id: string, resourceId: string, storagePath: string, sizeBytes: bigint) {
+    await prisma.$executeRaw`INSERT INTO "resource_files" ("id", "resourceId", "storagePath", "sizeBytes") VALUES (${id}, ${resourceId}, ${storagePath}, ${sizeBytes})`;
+  }
+
+  it('deduplicates by storagePath and excludes files still referenced by active resources', async () => {
+    await addResource('r1', false);
+    await addResource('r2', true);
+    await addResource('r3', true);
+    await addResource('r4', true); // 回收站里没有文件行的资源也要计入 resourceCount
+
+    await addFile('f1', 'r1', 'originals/a.png', 100n);
+    await addFile('f2', 'r2', 'originals/a.png', 100n); // 仍被正常资源 r1 引用 → 不可回收
+    await addFile('f3', 'r2', 'originals/b.png', 200n);
+    await addFile('f4', 'r3', 'originals/b.png', 200n); // 两个回收站资源共用 → 只计一次
+    await addFile('f5', 'r1', 'originals/c.png', 300n); // 只被正常资源引用 → 不在回收站统计里
+    await addFile('f6', 'r3', 'originals/d.png', 400n);
+    await addFile('f7', 'r2', 'originals/d.png', 450n); // 脏数据大小不一致时取最大值
+
+    await expect(repository.getTrashReclaimableStats()).resolves.toEqual({
+      resourceCount: 3,
+      fileCount: 2,
+      totalSizeBytes: 650n, // b 200 + d 450
     });
   });
 
-  it('returns an empty file list for an empty trash', async () => {
-    const { repository, prisma } = createRepository();
-    prisma.resource.count.mockResolvedValue(0);
-    prisma.resourceFile.findMany.mockResolvedValue([]);
+  it('keeps large byte totals exact instead of losing precision through number', async () => {
+    await addResource('r1', true);
+    // 超过 Number.MAX_SAFE_INTEGER：必须走字符串/BigInt，不能被驱动转成 number
+    await addFile('f1', 'r1', 'originals/huge.bin', 9_007_199_254_740_993n);
 
-    await expect(repository.getTrashFileUsage()).resolves.toEqual({
+    await expect(repository.getTrashReclaimableStats()).resolves.toEqual({
+      resourceCount: 1,
+      fileCount: 1,
+      totalSizeBytes: 9_007_199_254_740_993n,
+    });
+  });
+
+  it('returns zeros for an empty trash', async () => {
+    await addResource('r1', false);
+    await addFile('f1', 'r1', 'originals/a.png', 100n);
+
+    await expect(repository.getTrashReclaimableStats()).resolves.toEqual({
       resourceCount: 0,
-      files: [],
+      fileCount: 0,
+      totalSizeBytes: 0n,
     });
   });
 });

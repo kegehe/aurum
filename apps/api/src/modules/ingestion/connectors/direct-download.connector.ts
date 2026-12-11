@@ -123,8 +123,8 @@ export class DirectDownloadConnector {
       const extension = detected?.ext ?? this.extensionFromUrl(input.url) ?? 'bin';
       const resourceType = inferResourceType(mimeType, extension);
 
-      // 写入正式存储；配置了下载目录时在角色目录前加上该自定义子目录前缀
-      let storageKey = this.storage.generateKey(FileRole.original, sha256, undefined, extension);
+      // Each attempt owns its storage object until the ResourceFile row commits.
+      let storageKey = this.storage.generateKey(FileRole.original, sha256, randomUUID(), extension);
       if (input.downloadDirectory && input.downloadDirectory.length > 0) {
         storageKey = `${input.downloadDirectory}/${storageKey}`;
       }
@@ -177,6 +177,9 @@ export class DirectDownloadConnector {
       if (target.protocol !== 'http:' && target.protocol !== 'https:') {
         throw new Error(`Unsupported protocol in download URL: ${target.protocol}`);
       }
+      if (target.username || target.password) {
+        throw new Error('Credentials in download URLs are not allowed');
+      }
       await this.safeUrl.resolvePublicHost(target.hostname);
       const response = await fetch(current, {
         dispatcher,
@@ -188,7 +191,11 @@ export class DirectDownloadConnector {
         const location = response.headers.get('location');
         await response.body?.cancel().catch(() => undefined);
         if (!location) throw new Error('Redirect response has no location');
-        current = new URL(location, current).toString();
+        const next = new URL(location, current);
+        if (next.username || next.password) {
+          throw new Error('Credentials in download URLs are not allowed');
+        }
+        current = next.toString();
         continue;
       }
       return response;

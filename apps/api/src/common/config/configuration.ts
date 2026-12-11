@@ -21,6 +21,9 @@ export default () => ({
     maxTotalSizeMB: parseInt(process.env.MAX_UPLOAD_TOTAL_SIZE_MB || '5120', 10),
     tempTtlSeconds: parseInt(process.env.TEMP_FILE_TTL_SECONDS || '3600', 10),
   },
+  trash: {
+    retentionDays: parseInt(process.env.TRASH_RETENTION_DAYS || '0', 10),
+  },
   worker: {
     pollIntervalMs: parseInt(process.env.WORKER_POLL_INTERVAL_MS || '5000', 10),
     maxRetry: parseInt(process.env.WORKER_MAX_RETRY || '3', 10),
@@ -47,6 +50,11 @@ export default () => ({
       10,
     ),
     healthCheckBatchSize: parseInt(process.env.INGESTION_HEALTH_CHECK_BATCH_SIZE || '10', 10),
+    // 摄入队列空闲时续排健康检查的间隔：用于排空 backlog，避免只靠 6 小时一轮的定量批次
+    healthCheckDrainIntervalMs: parseInt(
+      process.env.INGESTION_HEALTH_CHECK_DRAIN_INTERVAL_MS || '30000',
+      10,
+    ),
     autoSyncCheckIntervalMs: parseInt(
       process.env.INGESTION_AUTO_SYNC_CHECK_INTERVAL_MS || '60000',
       10,

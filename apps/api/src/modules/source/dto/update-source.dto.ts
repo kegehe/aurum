@@ -15,6 +15,8 @@ import {
 } from 'class-validator';
 import { SourceType } from '../../../common/constants/enums';
 
+const SYNC_DOWNLOAD_MODES = ['auto_download', 'manual_review', 'downloads_disabled'] as const;
+
 export class UpdateSourceDto {
   @IsOptional()
   @IsString()
@@ -54,6 +56,26 @@ export class UpdateSourceDto {
   @IsString()
   @MaxLength(200)
   allowedModes?: string;
+
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsIn(SYNC_DOWNLOAD_MODES)
+  syncDownloadMode?: (typeof SYNC_DOWNLOAD_MODES)[number];
+
+  @Transform(({ obj, key }) => obj[key])
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsBoolean()
+  allowSnapshot?: boolean;
+
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsInt()
+  @Min(1)
+  @Max(200)
+  syncLimit?: number;
+
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsInt()
+  @Min(1)
+  syncMaxPages?: number;
 
   /** 传 null 清除 termsUrl，传新 URL 更新 */
   @IsOptional()

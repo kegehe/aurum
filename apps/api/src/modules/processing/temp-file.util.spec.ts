@@ -64,11 +64,30 @@ describe('readTextCapped', () => {
   });
 
   it('reads multi-byte UTF-8 across chunk boundaries', async () => {
-    // '你' 的 UTF-8 编码为 0xE4 0xBD 0xA0，第一个 chunk 只含前两个字节
+    const bytes = Buffer.from('中文');
     const text = await readTextCapped(
-      Readable.from([Buffer.from([0xe4, 0xbd]), Buffer.from([0xa0])]),
+      Readable.from([bytes.subarray(0, 2), bytes.subarray(2)]),
       1024,
     );
-    expect(text).toBe('你');
+    expect(text).toBe('中文');
+  });
+
+  it('falls back to GB18030 when the bytes are not valid UTF-8', async () => {
+    const gb18030 = Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0xb2, 0xe2, 0xca, 0xd4]);
+    const text = await readTextCapped(Readable.from([gb18030]), 1024);
+    expect(text).toBe('中文测试');
+  });
+
+  it('honors UTF-8 and UTF-16 BOMs', async () => {
+    const utf8 = await readTextCapped(
+      Readable.from([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('中文')]),
+      1024,
+    );
+    const utf16le = await readTextCapped(
+      Readable.from([Buffer.from([0xff, 0xfe]), Buffer.from('中文', 'utf16le')]),
+      1024,
+    );
+    expect(utf8).toBe('中文');
+    expect(utf16le).toBe('中文');
   });
 });

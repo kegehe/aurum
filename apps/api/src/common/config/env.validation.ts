@@ -13,6 +13,7 @@ export const envValidationSchema = Joi.object({
   MAX_UPLOAD_SIZE_MB: Joi.number().integer().min(1).default(1024),
   MAX_UPLOAD_TOTAL_SIZE_MB: Joi.number().integer().min(1).default(5120),
   TEMP_FILE_TTL_SECONDS: Joi.number().integer().min(60).default(3600),
+  TRASH_RETENTION_DAYS: Joi.number().integer().min(0).max(3650).default(0),
   // 本进程是否执行处理任务 / 是否运行摄入调度；拆独立 Worker 时按进程关闭其一
   EXECUTION_ENABLED: Joi.boolean().truthy('true').falsy('false').default(true),
   INGESTION_ENABLED: Joi.boolean().truthy('true').falsy('false').default(true),
@@ -27,6 +28,7 @@ export const envValidationSchema = Joi.object({
   INGESTION_STALE_JOB_TIMEOUT_MS: Joi.number().integer().min(20000).default(60000),
   INGESTION_HEALTH_CHECK_INTERVAL_MS: Joi.number().integer().min(60000).default(21600000),
   INGESTION_HEALTH_CHECK_BATCH_SIZE: Joi.number().integer().min(1).max(100).default(10),
+  INGESTION_HEALTH_CHECK_DRAIN_INTERVAL_MS: Joi.number().integer().min(1000).default(30000),
   INGESTION_AUTO_SYNC_CHECK_INTERVAL_MS: Joi.number().integer().min(1000).default(60000),
   INGESTION_AUTO_SYNC_BATCH_SIZE: Joi.number().integer().min(1).max(100).default(10),
   INGESTION_RETRY_SWEEP_INTERVAL_MS: Joi.number().integer().min(60000).default(60000),

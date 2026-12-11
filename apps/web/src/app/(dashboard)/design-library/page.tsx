@@ -342,7 +342,7 @@ function DesignCreatePageInner() {
     setPublished(null);
     setPublishWarning(null);
     try {
-      const { taskId, themeDocumentId } = await composeDesignAuto({
+      const { taskId, themeDocumentId, bootstrappedTheme } = await composeDesignAuto({
         intent: intent.trim(),
         count: 3,
         reference: reference ?? undefined,
@@ -350,6 +350,14 @@ function DesignCreatePageInner() {
       });
       if (generation !== generationSeq.current) return;
       setThemeId(themeDocumentId);
+      // 全新安装的库里一套配色都没有：服务端已经装上内置默认配色并接着生成。
+      // 资产库里会多出一套用户没点过的配色，必须说一声，而不是悄悄发生。
+      // （库里有过配色但全被归档时服务端也会现装一套，所以说的是"可用"。）
+      if (bootstrappedTheme) {
+        toast.info(
+          `库里还没有可用的配色，已自动装上内置配色「${bootstrappedTheme.name}」；之后可在高级模式里换。`,
+        );
+      }
       const task = await pollTask(taskId);
       if (generation !== generationSeq.current || !mounted.current) return;
       if (task.status !== 'succeeded') {

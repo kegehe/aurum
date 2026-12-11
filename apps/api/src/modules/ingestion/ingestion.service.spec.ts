@@ -93,13 +93,14 @@ function createService(
  * 默认：所有资源都是新建（无 existing locator），下载路径因网络错误失败。
  */
 function makeSyncPrisma() {
-  return {
+  const prisma = {
+    rssFeedIdentity: { upsert: vi.fn() },
     resourceLocator: {
       findFirst: vi.fn().mockResolvedValue(null),
       findMany: vi.fn().mockResolvedValue([]),
       findUnique: vi.fn().mockResolvedValue({ downloadAttempts: 0 }),
       create: vi.fn().mockResolvedValue({}),
-      update: vi.fn().mockResolvedValue({}),
+      update: vi.fn().mockResolvedValue({ downloadAttempts: 1 }),
     },
     resource: {
       findFirst: vi.fn().mockResolvedValue(null), // 查重
@@ -120,11 +121,12 @@ function makeSyncPrisma() {
     ingestionJob: {
       updateMany: vi.fn().mockResolvedValue({ count: 1 }), // touchJob 心跳
     },
-    $transaction: vi.fn().mockImplementation(async (callback) => callback({})),
+    $transaction: vi.fn().mockImplementation(async (callback) => callback(prisma)),
   };
+  return prisma;
 }
 
-/** 构造带 sourceRepo.updateSyncResult 的常用 sourceRepo */
+/** 构造同步测试使用的来源仓储 */
 function makeSourceRepo(overrides: Record<string, unknown> = {}) {
   return {
     findById: vi.fn().mockResolvedValue({
@@ -132,10 +134,12 @@ function makeSourceRepo(overrides: Record<string, unknown> = {}) {
       name: 'Test',
       enabled: true,
       sourceType: 'civitai',
+      allowedModes: 'link_only, mirror_file',
+      requiresReview: false,
+      syncHistoryRevision: 0,
       config: JSON.stringify({ sort: 'Newest', period: 'Day', nsfw: false }),
     }),
     update: vi.fn().mockResolvedValue({}),
-    updateSyncResult: vi.fn().mockResolvedValue({}),
     ...overrides,
   };
 }
@@ -152,6 +156,19 @@ async function settleAsync(rounds = 60): Promise<void> {
     await new Promise<void>((resolve) => setTimeout(resolve, 2));
   }
 }
+
+describe('IngestionService log URL redaction', () => {
+  it('logs only the origin so signed URL parameters are not exposed', () => {
+    const service = createService() as unknown as {
+      remoteUrlForLog: (url: string) => string;
+    };
+
+    expect(
+      service.remoteUrlForLog('https://cdn.example.com/private/path?token=fixture-secret#fragment'),
+    ).toBe('https://cdn.example.com');
+    expect(service.remoteUrlForLog('not a url')).toBe('[invalid URL]');
+  });
+});
 
 describe('IngestionService source URL policy', () => {
   it('accepts a URL under the configured source base URL', async () => {
@@ -291,6 +308,54 @@ describe('IngestionService source URL policy', () => {
   });
 });
 
+describe('IngestionService background download jobs', () => {
+  it('continues polling other jobs while a download is still running', async () => {
+    let finishDownload!: () => void;
+    let notifyDownloadStarted!: () => void;
+    const downloadStarted = new Promise<void>((resolve) => {
+      notifyDownloadStarted = resolve;
+    });
+    const downloadPending = new Promise<void>((resolve) => {
+      finishDownload = resolve;
+    });
+    const downloadJob = {
+      id: 'download-job',
+      leaseToken: 'download-lease',
+      jobType: IngestionJobType.download_file,
+      request: JSON.stringify({ resourceId: 'resource-1' }),
+    };
+    const healthJob = {
+      id: 'health-job',
+      leaseToken: 'health-lease',
+      jobType: IngestionJobType.check_locator,
+      request: '{}',
+    };
+    const jobRepo = {
+      claimNext: vi.fn().mockResolvedValueOnce(downloadJob).mockResolvedValueOnce(healthJob),
+      fail: vi.fn(),
+    };
+    const service = createService({ jobRepo });
+    const internals = service as unknown as {
+      runDownloadResourceJob: ReturnType<typeof vi.fn>;
+      runLocatorCheck: ReturnType<typeof vi.fn>;
+    };
+    internals.runDownloadResourceJob = vi.fn(() => {
+      notifyDownloadStarted();
+      return downloadPending;
+    });
+    internals.runLocatorCheck = vi.fn().mockResolvedValue(undefined);
+
+    await expect(service.runNextJob()).resolves.toBe(true);
+    await downloadStarted;
+    await expect(service.runNextJob()).resolves.toBe(true);
+
+    expect(internals.runLocatorCheck).toHaveBeenCalledWith(healthJob, 'health-lease');
+    finishDownload();
+    await settleAsync();
+    expect(jobRepo.fail).not.toHaveBeenCalled();
+  });
+});
+
 describe('IngestionService retryJob', () => {
   it('returns the existing active job instead of violating active idempotency', async () => {
     const activeJob = { id: 'active-job', status: IngestionJobStatus.pending };
@@ -377,36 +442,40 @@ describe('IngestionService clearJobs', () => {
 });
 
 describe('IngestionService clearSyncHistory', () => {
-  function makePrisma(count: number) {
-    return {
+  function makePrisma(count: number, config?: string) {
+    const tx = {
       sourceItemLedger: { deleteMany: vi.fn().mockResolvedValue({ count }) },
+      source: {
+        findUnique: vi.fn().mockResolvedValue(config === undefined ? null : { config }),
+        update: vi.fn().mockResolvedValue({}),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
     };
+    return { ...tx, $transaction: vi.fn(async (work) => work(tx)) };
   }
 
   it('clears the whole ledger when no source is given', async () => {
     const prisma = makePrisma(12);
-    const sourceRepo = { findById: vi.fn(), update: vi.fn() };
-    const service = createService({ prisma, sourceRepo });
+    const service = createService({ prisma });
 
     await expect(service.clearSyncHistory()).resolves.toEqual({
       deleted: 12,
       cursorReset: false,
     });
     expect(prisma.sourceItemLedger.deleteMany).toHaveBeenCalledWith({ where: {} });
-    // 全量清理不碰任何来源配置
-    expect(sourceRepo.findById).not.toHaveBeenCalled();
+    expect(prisma.source.updateMany).toHaveBeenCalledWith({
+      where: {},
+      data: { syncHistoryRevision: { increment: 1 } },
+    });
+    expect(prisma.source.findUnique).not.toHaveBeenCalled();
   });
 
   it('scopes deletion to a single source and resets its cursor', async () => {
-    const prisma = makePrisma(3);
-    const sourceRepo = {
-      findById: vi.fn().mockResolvedValue({
-        id: 'source-9',
-        config: JSON.stringify({ sort: 'Newest', period: 'Day', cursor: 'page-42' }),
-      }),
-      update: vi.fn().mockResolvedValue({}),
-    };
-    const service = createService({ prisma, sourceRepo });
+    const prisma = makePrisma(
+      3,
+      JSON.stringify({ sort: 'Newest', period: 'Day', cursor: 'page-42' }),
+    );
+    const service = createService({ prisma });
 
     await expect(service.clearSyncHistory('source-9')).resolves.toEqual({
       deleted: 3,
@@ -416,42 +485,37 @@ describe('IngestionService clearSyncHistory', () => {
       where: { sourceId: 'source-9' },
     });
     // 游标被移除、其余筛选条件原样保留：否则清完台账也翻不回已抓过的页
-    expect(sourceRepo.update).toHaveBeenCalledWith('source-9', {
-      config: JSON.stringify({ sort: 'Newest', period: 'Day' }),
+    expect(prisma.$transaction).toHaveBeenCalledOnce();
+    expect(prisma.source.update).toHaveBeenCalledWith({
+      where: { id: 'source-9' },
+      data: { config: JSON.stringify({ sort: 'Newest', period: 'Day' }) },
     });
   });
 
   it('leaves the config untouched when the source has no cursor', async () => {
-    const prisma = makePrisma(0);
-    const sourceRepo = {
-      findById: vi.fn().mockResolvedValue({
-        id: 'source-9',
-        config: JSON.stringify({ sort: 'Newest' }),
-      }),
-      update: vi.fn(),
-    };
-    const service = createService({ prisma, sourceRepo });
+    const prisma = makePrisma(0, '{"sort":"Newest"}');
+    const service = createService({ prisma });
 
     await expect(service.clearSyncHistory('source-9')).resolves.toEqual({
       deleted: 0,
       cursorReset: false,
     });
-    expect(sourceRepo.update).not.toHaveBeenCalled();
+    expect(prisma.source.update).not.toHaveBeenCalled();
+    expect(prisma.source.updateMany).toHaveBeenCalledWith({
+      where: { id: 'source-9' },
+      data: { syncHistoryRevision: { increment: 1 } },
+    });
   });
 
   it('keeps an unparsable config instead of overwriting it', async () => {
-    const prisma = makePrisma(1);
-    const sourceRepo = {
-      findById: vi.fn().mockResolvedValue({ id: 'source-9', config: '{not json' }),
-      update: vi.fn(),
-    };
-    const service = createService({ prisma, sourceRepo });
+    const prisma = makePrisma(1, '{not json');
+    const service = createService({ prisma });
 
     await expect(service.clearSyncHistory('source-9')).resolves.toEqual({
       deleted: 1,
       cursorReset: false,
     });
-    expect(sourceRepo.update).not.toHaveBeenCalled();
+    expect(prisma.source.update).not.toHaveBeenCalled();
   });
 });
 
@@ -582,6 +646,214 @@ describe('IngestionService uses SourceRepository', () => {
 });
 
 describe('IngestionService sync_source', () => {
+  it('queues a continuation after reaching the per-job page limit', async () => {
+    let source = {
+      id: 'source-continuation',
+      name: 'Continuation source',
+      enabled: true,
+      sourceType: 'civitai',
+      allowedModes: 'link_only,metadata_only',
+      requiresReview: false,
+      syncHistoryRevision: 0,
+      baseUrl: null,
+      config: JSON.stringify({ maxPages: 1 }),
+    };
+    const sourceRepo = makeSourceRepo({
+      findById: vi.fn().mockImplementation(async () => source),
+    });
+    const jobRepo = {
+      claimNext: vi.fn().mockResolvedValue({
+        id: 'sync-job-latest',
+        leaseToken: 'lease-latest',
+        jobType: IngestionJobType.sync_source,
+        request: JSON.stringify({ sourceId: source.id, cursor: null }),
+      }),
+      complete: vi.fn().mockImplementation(
+        async (
+          _id: string,
+          _leaseToken: string,
+          _resourceId: string | null,
+          _result: string,
+          sync: { nextConfig: string },
+        ) => {
+          source = { ...source, config: sync.nextConfig };
+          return true;
+        },
+      ),
+      findActiveSyncBySource: vi.fn().mockResolvedValue(null),
+      findActiveByIdempotencyKey: vi.fn().mockResolvedValue(null),
+      create: vi.fn().mockResolvedValue({ id: 'sync-job-continuation' }),
+      fail: vi.fn(),
+    };
+    const civitaiConnector = {
+      type: 'civitai' as const,
+      inspect: vi.fn(),
+      sync: vi.fn().mockResolvedValue({ items: [], nextCursor: 'cursor-page-2', totalItems: 100 }),
+    };
+    // 心跳走 prisma.ingestionJob.updateMany（touchJob），没有它任务会在完成前失败。
+    const service = createService({
+      prisma: makeSyncPrisma(),
+      sourceRepo,
+      jobRepo,
+      civitaiConnector,
+    });
+
+    await service.runNextJob();
+    await settleAsync();
+
+    expect(jobRepo.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceId: source.id,
+        jobType: IngestionJobType.sync_source,
+        request: JSON.stringify({ sourceId: source.id, cursor: 'cursor-page-2' }),
+      }),
+    );
+    expect(JSON.parse(jobRepo.complete.mock.calls[0][3] as string)).toMatchObject({
+      hasMore: true,
+      nextCursor: 'cursor-page-2',
+    });
+  });
+
+  it('reuses the running chain instead of starting a second one from the first page', async () => {
+    const sourceRepo = makeSourceRepo({
+      findById: vi.fn().mockResolvedValue({
+        id: 'source-1',
+        name: 'Test',
+        enabled: true,
+        sourceType: 'civitai',
+        config: JSON.stringify({ sort: 'Newest', period: 'Day', nsfw: false }),
+      }),
+    });
+    // 链已经跑到第 57 页：活跃任务带着非 null 游标，幂等键与手动同步（cursor=null）不同。
+    const chainJob = {
+      id: 'sync-job-page-57',
+      request: JSON.stringify({ sourceId: 'source-1', cursor: 'cursor-57' }),
+    };
+    const jobRepo = {
+      findActiveSyncBySource: vi.fn().mockResolvedValue(chainJob),
+      findActiveByIdempotencyKey: vi.fn().mockResolvedValue(null),
+      create: vi.fn(),
+    };
+    const service = createService({ sourceRepo, jobRepo });
+
+    await expect(service.createSourceSync('source-1')).resolves.toBe(chainJob);
+    expect(jobRepo.findActiveSyncBySource).toHaveBeenCalledWith('source-1');
+    expect(jobRepo.create).not.toHaveBeenCalled();
+  });
+
+  it('skips the continuation when a fresh sync for the same source was just created', async () => {
+    let source = {
+      id: 'source-continuation',
+      name: 'Continuation source',
+      enabled: true,
+      sourceType: 'civitai',
+      allowedModes: 'link_only,metadata_only',
+      requiresReview: false,
+      syncHistoryRevision: 0,
+      baseUrl: null,
+      config: JSON.stringify({ maxPages: 1 }),
+    };
+    const sourceRepo = makeSourceRepo({
+      findById: vi.fn().mockImplementation(async () => source),
+    });
+    const jobRepo = {
+      claimNext: vi.fn().mockResolvedValue({
+        id: 'sync-job-latest',
+        leaseToken: 'lease-latest',
+        jobType: IngestionJobType.sync_source,
+        request: JSON.stringify({ sourceId: source.id, cursor: null }),
+      }),
+      complete: vi.fn().mockImplementation(
+        async (
+          _id: string,
+          _leaseToken: string,
+          _resourceId: string | null,
+          _result: string,
+          sync: { nextConfig: string },
+        ) => {
+          source = { ...source, config: sync.nextConfig };
+          return true;
+        },
+      ),
+      // 上一任务完成到续排之间，手动同步刚好建了首任务。
+      findActiveSyncBySource: vi
+        .fn()
+        .mockResolvedValue({ id: 'sync-job-manual', request: JSON.stringify({ sourceId: source.id, cursor: null }) }),
+      findActiveByIdempotencyKey: vi.fn().mockResolvedValue(null),
+      create: vi.fn(),
+      fail: vi.fn(),
+    };
+    const civitaiConnector = {
+      type: 'civitai' as const,
+      inspect: vi.fn(),
+      sync: vi.fn().mockResolvedValue({ items: [], nextCursor: 'cursor-page-2', totalItems: 100 }),
+    };
+    const service = createService({
+      prisma: makeSyncPrisma(),
+      sourceRepo,
+      jobRepo,
+      civitaiConnector,
+    });
+
+    await service.runNextJob();
+    await settleAsync();
+
+    // 新链会从第 1 页一路覆盖到结尾，不需要再建一条并行的续排链。
+    expect(jobRepo.create).not.toHaveBeenCalled();
+  });
+
+  it('stops without a continuation when the connector does not advance the cursor', async () => {
+    const source = {
+      id: 'source-stuck',
+      name: 'Stuck source',
+      enabled: true,
+      sourceType: 'civitai',
+      allowedModes: 'link_only,metadata_only',
+      requiresReview: false,
+      syncHistoryRevision: 0,
+      baseUrl: null,
+      config: JSON.stringify({ maxPages: 3 }),
+    };
+    const sourceRepo = makeSourceRepo({
+      findById: vi.fn().mockImplementation(async () => source),
+    });
+    const jobRepo = {
+      claimNext: vi.fn().mockResolvedValue({
+        id: 'sync-job-page-5',
+        leaseToken: 'lease-page-5',
+        jobType: IngestionJobType.sync_source,
+        request: JSON.stringify({ sourceId: source.id, cursor: 'cursor-5' }),
+      }),
+      complete: vi.fn().mockResolvedValue(true),
+      findActiveSyncBySource: vi.fn().mockResolvedValue(null),
+      findActiveByIdempotencyKey: vi.fn().mockResolvedValue(null),
+      create: vi.fn(),
+      fail: vi.fn(),
+    };
+    // 连接器一直返回同一个游标：hasMore 为 false，再排续排就是死循环。
+    const civitaiConnector = {
+      type: 'civitai' as const,
+      inspect: vi.fn(),
+      sync: vi.fn().mockResolvedValue({ items: [], nextCursor: 'cursor-5', totalItems: 0 }),
+    };
+    const service = createService({
+      prisma: makeSyncPrisma(),
+      sourceRepo,
+      jobRepo,
+      civitaiConnector,
+    });
+
+    await service.runNextJob();
+    await settleAsync();
+
+    expect(jobRepo.create).not.toHaveBeenCalled();
+    // nextCursor 仍是非空值，但 hasMore=false：前端只认 hasMore，不会误报"后台继续同步"。
+    expect(JSON.parse(jobRepo.complete.mock.calls[0][3] as string)).toMatchObject({
+      hasMore: false,
+      nextCursor: 'cursor-5',
+    });
+  });
+
   beforeEach(() => {
     // 默认让下载路径网络失败 → 单项标记 failed，但整页同步仍完成
     mockFetch.mockRejectedValue(new Error('network error'));
@@ -624,12 +896,7 @@ describe('IngestionService sync_source', () => {
   });
 
   it('rejects media content that only pretends to be an image through its response header', async () => {
-    const prisma = {
-      resourceLocator: {
-        findUnique: vi.fn().mockResolvedValue({ downloadAttempts: 0 }),
-        update: vi.fn().mockResolvedValue({}),
-      },
-    };
+    const prisma = makeSyncPrisma();
     const storage = { generateKey: vi.fn(), put: storagePutSpy() };
     const service = createService({ prisma, storage });
     const internalService = service as unknown as {
@@ -717,7 +984,11 @@ describe('IngestionService sync_source', () => {
     // item 1 (12345): 新建；item 2 (67890): 已存在
     (prisma.resourceLocator.findFirst as ReturnType<typeof vi.fn>)
       .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({ resourceId: 'existing-resource-id', id: 'existing-loc-id' })
+      .mockResolvedValueOnce({
+        resourceId: 'existing-resource-id',
+        id: 'existing-loc-id',
+        resource: { sourceId: 'source-civitai' },
+      })
       .mockResolvedValue(null); // 已存在资源的 download locator 查找
 
     const jobRepo = {
@@ -737,6 +1008,7 @@ describe('IngestionService sync_source', () => {
         name: 'Civitai Source',
         enabled: true,
         sourceType: 'civitai',
+        allowedModes: 'link_only,mirror_file',
         config: JSON.stringify({ sort: 'Newest', period: 'Day', nsfw: false }),
       }),
     });
@@ -784,18 +1056,14 @@ describe('IngestionService sync_source', () => {
     expect(createCall.data.provenance.create.authorUrl).toBe('https://civitai.com/user/testartist');
 
     // cursor 写回 config，同步结果标记为 completed
-    expect(sourceRepo.update).toHaveBeenCalledWith('source-civitai', {
-      config: JSON.stringify({
+    expect(jobRepo.complete.mock.calls[0][4]).toMatchObject({
+      sourceId: 'source-civitai',
+      nextConfig: JSON.stringify({
         sort: 'Newest',
         period: 'Day',
         nsfw: false,
-        cursor: 'cursor-page-2',
+        cursor: null,
       }),
-    });
-    expect(sourceRepo.updateSyncResult).toHaveBeenCalledWith('source-civitai', {
-      lastSyncedAt: expect.any(Date),
-      lastSyncStatus: 'completed',
-      lastSyncError: null,
     });
 
     // 任务完成，且下载失败被记录到 locator
@@ -804,6 +1072,7 @@ describe('IngestionService sync_source', () => {
       'lease-sync-1',
       null,
       expect.stringContaining('"failedCount":2'),
+      expect.any(Object),
     );
     expect(prisma.resourceLocator.update).toHaveBeenCalled();
   });
@@ -938,7 +1207,7 @@ describe('IngestionService sync_source', () => {
     );
   });
 
-  it('handles config with sort/period/nsfw at top level (frontend format)', async () => {
+  it('starts from the latest page when config contains a previous cursor', async () => {
     const prisma = makeSyncPrisma();
     (prisma.resourceLocator.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({
       resourceId: 'existing',
@@ -949,6 +1218,58 @@ describe('IngestionService sync_source', () => {
       claimNext: vi.fn().mockResolvedValue({
         id: 'sync-job-2',
         leaseToken: 'lease-2',
+        jobType: IngestionJobType.sync_source,
+        // createSourceSync 不再把 config.cursor 写进任务请求：手动/定时同步恒为 null。
+        request: JSON.stringify({ sourceId: 'source-1', cursor: null }),
+      }),
+      complete: vi.fn().mockResolvedValue(true),
+      fail: vi.fn(),
+    };
+
+    const sourceRepo = makeSourceRepo({
+      findById: vi.fn().mockResolvedValue({
+        id: 'source-1',
+        name: 'Test',
+        enabled: true,
+        sourceType: 'civitai',
+        config: JSON.stringify({
+          sort: 'Most Reactions',
+          period: 'Month',
+          nsfw: true,
+          cursor: 'cursor-5',
+        }),
+      }),
+    });
+
+    const civitaiConnector = {
+      type: 'civitai' as const,
+      inspect: vi.fn(),
+      sync: vi.fn().mockResolvedValue({ items: [], nextCursor: null, totalItems: 0 }),
+    };
+
+    const service = createService({ prisma, jobRepo, sourceRepo, civitaiConnector });
+
+    await service.runNextJob();
+    await settleAsync();
+
+    expect(civitaiConnector.sync).toHaveBeenCalledWith({
+      cursor: null,
+      limit: undefined,
+      filters: { sort: 'Most Reactions', period: 'Month', nsfw: true },
+    });
+  });
+
+  it('starts a continuation job from the cursor carried in its request', async () => {
+    const prisma = makeSyncPrisma();
+    (prisma.resourceLocator.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({
+      resourceId: 'existing',
+      id: 'loc-existing',
+    });
+
+    const jobRepo = {
+      claimNext: vi.fn().mockResolvedValue({
+        id: 'sync-job-continuation',
+        leaseToken: 'lease-continuation',
         jobType: IngestionJobType.sync_source,
         request: JSON.stringify({ sourceId: 'source-1', cursor: 'cursor-5' }),
       }),
@@ -962,7 +1283,7 @@ describe('IngestionService sync_source', () => {
         name: 'Test',
         enabled: true,
         sourceType: 'civitai',
-        config: JSON.stringify({ sort: 'Most Reactions', period: 'Month', nsfw: true }),
+        config: JSON.stringify({ sort: 'Newest', period: 'Day', nsfw: false }),
       }),
     });
 
@@ -980,7 +1301,7 @@ describe('IngestionService sync_source', () => {
     expect(civitaiConnector.sync).toHaveBeenCalledWith({
       cursor: 'cursor-5',
       limit: undefined,
-      filters: { sort: 'Most Reactions', period: 'Month', nsfw: true },
+      filters: { sort: 'Newest', period: 'Day', nsfw: false },
     });
   });
 
@@ -1176,15 +1497,23 @@ describe('IngestionService sync_source', () => {
 
     // 两条都尝试过（P2002 后重查 locator 也算一次 findFirst）
     expect(prisma.resource.create).toHaveBeenCalledTimes(2);
-    // 任务仍应完成，cursor 照常持久化（保留原有 filters）
+    // 任务仍应完成并保留 filters，分页 cursor 不跨任务持久化
     expect(jobRepo.complete).toHaveBeenCalled();
     expect(jobRepo.fail).not.toHaveBeenCalled();
-    expect(sourceRepo.update).toHaveBeenCalledWith('source-1', {
-      config: JSON.stringify({ sort: 'Newest', period: 'Day', nsfw: false, cursor: 'cursor-next' }),
+    expect(jobRepo.complete.mock.calls[0][4]).toMatchObject({
+      nextConfig: JSON.stringify({
+        sort: 'Newest',
+        period: 'Day',
+        nsfw: false,
+        cursor: null,
+      }),
     });
   });
 
-  it('does not download files for sources that require review', async () => {
+  it.each([
+    { allowedModes: 'link_only, mirror_file', requiresReview: true },
+    { allowedModes: 'link_only,metadata_only', requiresReview: false },
+  ])('keeps metadata for $allowedModes (review: $requiresReview)', async (policy) => {
     const prisma = makeSyncPrisma();
     (prisma.resourceLocator.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue(null);
     (prisma.resource.create as ReturnType<typeof vi.fn>).mockResolvedValue({
@@ -1206,10 +1535,10 @@ describe('IngestionService sync_source', () => {
     const sourceRepo = makeSourceRepo({
       findById: vi.fn().mockResolvedValue({
         id: 'source-1',
-        name: 'Review Source',
+        name: 'Policy Source',
         enabled: true,
         sourceType: 'civitai',
-        requiresReview: true,
+        ...policy,
         config: JSON.stringify({}),
       }),
     });
@@ -1244,6 +1573,7 @@ describe('IngestionService sync_source', () => {
 
     const storage = { generateKey: vi.fn(), put: storagePutSpy() };
     const scheduler = { enqueue: vi.fn() };
+    const directDownload = { download: vi.fn() };
 
     const service = createService({
       prisma,
@@ -1252,23 +1582,33 @@ describe('IngestionService sync_source', () => {
       civitaiConnector,
       storage,
       scheduler,
+      directDownload,
     });
 
     await service.runNextJob();
     await settleAsync();
 
-    // 需要人工审核的来源：只建元数据，不触发下载/入队处理
+    expect(directDownload.download).not.toHaveBeenCalled();
     expect(storage.put).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
     expect(scheduler.enqueue).not.toHaveBeenCalled();
     // 未配置下载文件夹时不写 category
     const createCall = (prisma.resource.create as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(createCall.data.acquisitionMode).toBe('metadata_only');
     expect(createCall.data.category).toBeUndefined();
     expect(jobRepo.complete).toHaveBeenCalledWith(
       'sync-job-review',
       'lease-review',
       null,
-      expect.stringContaining('"skippedCount":1'),
+      expect.any(String),
+      expect.any(Object),
     );
+    expect(JSON.parse(jobRepo.complete.mock.calls[0][3])).toMatchObject({
+      itemsProcessed: 1,
+      downloadedCount: 0,
+      failedCount: 0,
+      skippedCount: 1,
+    });
   });
 
   it('puts synced resources into the configured resource-library folder', async () => {
@@ -1296,6 +1636,7 @@ describe('IngestionService sync_source', () => {
         name: 'Folder Source',
         enabled: true,
         sourceType: 'civitai',
+        allowedModes: 'link_only,metadata_only',
         requiresReview: true,
         downloadCategoryId: 'folder-1',
         config: JSON.stringify({}),
@@ -1354,7 +1695,11 @@ describe('IngestionService sync_source', () => {
     // 第一次 findFirst: 本来源无该 externalId → null；第二次 findFirst: identityUrl 已存在（其它来源）
     (prisma.resourceLocator.findFirst as ReturnType<typeof vi.fn>)
       .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({ resourceId: 'existing-global-resource', id: 'global-loc-id' });
+      .mockResolvedValueOnce({
+        resourceId: 'existing-global-resource',
+        id: 'global-loc-id',
+        resource: { sourceId: 'source-a' },
+      });
     // 已有原文件 → 跳过，不重复下载
     (prisma.resourceFile.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue({
       id: 'file-1',
@@ -1377,6 +1722,7 @@ describe('IngestionService sync_source', () => {
         name: 'Source B',
         enabled: true,
         sourceType: 'civitai',
+        allowedModes: 'link_only,mirror_file',
         config: JSON.stringify({ sort: 'Newest', period: 'Day', nsfw: false }),
       }),
     });
@@ -1433,6 +1779,7 @@ describe('IngestionService sync_source', () => {
       'lease-global',
       null,
       expect.stringContaining('"skippedCount":1'),
+      expect.any(Object),
     );
   });
 
@@ -1460,13 +1807,26 @@ describe('IngestionService sync_source', () => {
 
     // 事务内 mock：查重、更新资源、建原文件、更新 locator
     const tx = {
+      source: {
+        findUnique: vi.fn().mockResolvedValue({
+          enabled: true,
+          allowedModes: 'mirror_file',
+          requiresReview: false,
+          syncHistoryRevision: 0,
+        }),
+      },
       resource: {
+        findUnique: vi.fn().mockResolvedValue({ deletedAt: null }),
         findFirst: vi.fn().mockResolvedValue(null),
         update: vi.fn().mockResolvedValue({}),
       },
       resourceFile: { create: vi.fn().mockResolvedValue({}) },
-      resourceLocator: { update: vi.fn().mockResolvedValue({}) },
+      resourceLocator: {
+        findMany: vi.fn().mockResolvedValue([]),
+        update: vi.fn().mockResolvedValue({}),
+      },
       sourceItemLedger: { upsert: vi.fn().mockResolvedValue({}) },
+      ingestionJob: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
     };
     prisma.$transaction = vi
       .fn()
@@ -1560,12 +1920,14 @@ describe('IngestionService sync_source', () => {
       'lease-5',
       null,
       expect.stringContaining('"downloadedCount":1'),
+      expect.any(Object),
     );
     expect(jobRepo.complete).toHaveBeenCalledWith(
       'sync-job-5',
       'lease-5',
       null,
       expect.stringContaining('"failedCount":0'),
+      expect.any(Object),
     );
   });
 
@@ -1615,6 +1977,289 @@ describe('IngestionService sync_source', () => {
     return { jobRepo, civitaiConnector };
   }
 
+  it('finds newly published items on the next sync after a previous page cursor was saved', async () => {
+    const prisma = makeSyncPrisma();
+    const sourceRepo = makeSourceRepo({
+      findById: vi.fn().mockResolvedValue({
+        id: 'source-1',
+        name: 'Test',
+        enabled: true,
+        sourceType: 'civitai',
+        allowedModes: 'link_only',
+        syncHistoryRevision: 0,
+        config: JSON.stringify({
+          sort: 'Newest',
+          period: 'Day',
+          nsfw: false,
+          maxPages: 1,
+          cursor: 'p2',
+        }),
+      }),
+    });
+    const jobRepo = {
+      claimNext: vi
+        .fn()
+        .mockResolvedValueOnce({
+          id: 'sync-job-first',
+          leaseToken: 'lease-first',
+          jobType: IngestionJobType.sync_source,
+          request: JSON.stringify({ sourceId: 'source-1', cursor: null }),
+        })
+        .mockResolvedValueOnce({
+          id: 'sync-job-second',
+          leaseToken: 'lease-second',
+          jobType: IngestionJobType.sync_source,
+          request: JSON.stringify({ sourceId: 'source-1', cursor: null }),
+        }),
+      complete: vi.fn().mockResolvedValue(true),
+      fail: vi.fn().mockResolvedValue(true),
+    };
+    const civitaiConnector = {
+      type: 'civitai' as const,
+      inspect: vi.fn(),
+      sync: vi
+        .fn()
+        .mockResolvedValueOnce({
+          items: Array.from({ length: 50 }, (_, index) => ledgerRemote(String(index + 1))),
+          nextCursor: 'p2',
+          totalItems: 1000,
+        })
+        .mockResolvedValueOnce({
+          items: [ledgerRemote('new-post')],
+          nextCursor: 'p2',
+          totalItems: 1001,
+        }),
+    };
+    const service = createService({ prisma, jobRepo, sourceRepo, civitaiConnector });
+
+    await service.runNextJob();
+    await settleAsync();
+    await service.runNextJob();
+    await settleAsync();
+
+    expect(civitaiConnector.sync).toHaveBeenNthCalledWith(1, {
+      cursor: null,
+      limit: undefined,
+      filters: { sort: 'Newest', period: 'Day', nsfw: false },
+    });
+    expect(civitaiConnector.sync).toHaveBeenNthCalledWith(2, {
+      cursor: null,
+      limit: undefined,
+      filters: { sort: 'Newest', period: 'Day', nsfw: false },
+    });
+    expect(prisma.resource.create).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          locators: expect.objectContaining({
+            create: expect.arrayContaining([
+              expect.objectContaining({ externalId: 'new-post' }),
+            ]),
+          }),
+        }),
+      }),
+    );
+    expect(JSON.parse(jobRepo.complete.mock.calls[1][3])).toMatchObject({
+      pagesProcessed: 1,
+      itemsProcessed: 1,
+    });
+    expect(JSON.parse(jobRepo.complete.mock.calls[1][4].nextConfig)).toMatchObject({
+      cursor: null,
+    });
+  });
+
+  it('uses an opaque feed ID for RSS ledger lookups and resource locators', async () => {
+    const prisma = makeSyncPrisma();
+    const feedUrl = 'https://example.com/feed?token=fixture-token';
+    prisma.rssFeedIdentity.upsert.mockResolvedValue({ id: 'feed-uuid' });
+    const { jobRepo, civitaiConnector } = makeLedgerSync([], 'rss-identity');
+    const feedConnector = {
+      ...civitaiConnector,
+      type: 'rss' as const,
+      sync: vi.fn().mockResolvedValue({
+        items: [
+          {
+            ...ledgerRemote('same-guid'),
+            rawMetadata: { feedUrl, feedItemId: 'same-guid' },
+            additionalLocators: [{ locatorType: 'api', url: feedUrl }],
+          },
+        ],
+        nextCursor: null,
+      }),
+    };
+    const sourceRepo = makeSourceRepo();
+    const source = await sourceRepo.findById();
+    sourceRepo.findById.mockResolvedValue({
+      ...source,
+      sourceType: 'rss',
+      allowedModes: 'metadata_only',
+    });
+    const service = createService({ prisma, jobRepo, sourceRepo, feedConnector });
+
+    await service.runNextJob();
+    await settleAsync();
+
+    expect(prisma.rssFeedIdentity.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { url: feedUrl } }),
+    );
+    expect(prisma.sourceItemLedger.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          connectorType_externalId: { connectorType: 'rss', externalId: 'feed-uuid:same-guid' },
+        },
+      }),
+    );
+    expect(prisma.resource.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          provenance: {
+            create: expect.objectContaining({
+              rawMetadata: expect.not.stringContaining('fixture-token'),
+            }),
+          },
+          locators: {
+            create: expect.arrayContaining([
+              expect.objectContaining({ identityUrl: 'rss://image/feed-uuid:same-guid' }),
+            ]),
+          },
+        }),
+      }),
+    );
+    const createdResource = prisma.resource.create.mock.calls[0][0].data;
+    expect(createdResource.provenance.create.rawMetadata).toContain('feedIdentityId');
+    expect(createdResource.locators.create).not.toContainEqual(
+      expect.objectContaining({ url: feedUrl }),
+    );
+  });
+
+  it('skips a paused resource when the source encounters it again', async () => {
+    const prisma = makeSyncPrisma();
+    prisma.resourceLocator.findFirst.mockResolvedValueOnce({
+      id: 'locator',
+      resourceId: 'paused-resource',
+      resource: { sourceId: 'source-1' },
+    });
+    prisma.resourceLocator.findMany.mockImplementation(async ({ where }) =>
+      where.automaticDownloadRetryPaused ? [{ id: 'locator' }] : [],
+    );
+    const { jobRepo, civitaiConnector } = makeLedgerSync([ledgerRemote('789')], 'paused');
+    const directDownload = { download: vi.fn() };
+    const service = createService({
+      prisma,
+      jobRepo,
+      sourceRepo: makeSourceRepo(),
+      civitaiConnector,
+      directDownload,
+    });
+
+    await service.runNextJob();
+    await settleAsync();
+
+    expect(directDownload.download).not.toHaveBeenCalled();
+    expect(JSON.parse(jobRepo.complete.mock.calls[0][3])).toMatchObject({
+      skippedCount: 1,
+      failedCount: 0,
+      downloadedCount: 0,
+    });
+  });
+
+  it('skips a matching resource already in the trash without calling the download connector', async () => {
+    const prisma = makeSyncPrisma();
+    prisma.resourceLocator.findFirst.mockResolvedValueOnce({
+      id: 'locator',
+      resourceId: 'trashed',
+      resource: { sourceId: 'source-1', deletedAt: new Date() },
+    });
+    const { jobRepo, civitaiConnector } = makeLedgerSync([ledgerRemote('789')], 'trash');
+    const directDownload = { download: vi.fn() };
+    const service = createService({
+      prisma,
+      jobRepo,
+      sourceRepo: makeSourceRepo(),
+      civitaiConnector,
+      directDownload,
+    });
+
+    await service.runNextJob();
+    await settleAsync();
+
+    expect(directDownload.download).not.toHaveBeenCalled();
+    expect(JSON.parse(jobRepo.complete.mock.calls[0][3])).toMatchObject({
+      downloadedCount: 0,
+      failedCount: 0,
+      skippedCount: 1,
+    });
+  });
+
+  it('skips the download when mirror permission is revoked during the rate-limit wait', async () => {
+    const prisma = makeSyncPrisma();
+    const sourceRepo = makeSourceRepo();
+    const source = await sourceRepo.findById();
+    const { jobRepo, civitaiConnector } = makeLedgerSync([ledgerRemote('123')], 'revoked');
+    const directDownload = { download: vi.fn() };
+    const service = createService({
+      prisma,
+      sourceRepo,
+      jobRepo,
+      civitaiConnector,
+      directDownload,
+    });
+    vi.spyOn(
+      service as unknown as { waitForSourceDownloadSlot: () => Promise<void> },
+      'waitForSourceDownloadSlot',
+    ).mockImplementation(async () => {
+      sourceRepo.findById.mockResolvedValue({ ...source, allowedModes: 'link_only,metadata_only' });
+    });
+
+    await service.runNextJob();
+    await settleAsync();
+
+    expect(directDownload.download).not.toHaveBeenCalled();
+    expect(prisma.resource.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ acquisitionMode: 'metadata_only' }),
+      }),
+    );
+    expect(JSON.parse(jobRepo.complete.mock.calls[0][3])).toMatchObject({
+      downloadedCount: 0,
+      failedCount: 0,
+      skippedCount: 1,
+    });
+  });
+
+  it('honors the original resource source when sync reuses a resource from another source', async () => {
+    const prisma = makeSyncPrisma();
+    prisma.resourceLocator.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      id: 'locator-a',
+      resourceId: 'resource-a',
+      resource: { sourceId: 'source-a' },
+    });
+    const sourceRepo = makeSourceRepo();
+    const source = await sourceRepo.findById();
+    sourceRepo.findById.mockImplementation(async (id?: string) =>
+      id === 'source-a' ? { ...source, id, allowedModes: 'link_only,metadata_only' } : source,
+    );
+    const { jobRepo, civitaiConnector } = makeLedgerSync([ledgerRemote('123')], 'cross-source');
+    const directDownload = { download: vi.fn() };
+    const service = createService({
+      prisma,
+      sourceRepo,
+      jobRepo,
+      civitaiConnector,
+      directDownload,
+    });
+
+    await service.runNextJob();
+    await settleAsync();
+
+    expect(prisma.resource.create).not.toHaveBeenCalled();
+    expect(directDownload.download).not.toHaveBeenCalled();
+    expect(JSON.parse(jobRepo.complete.mock.calls[0][3])).toMatchObject({
+      downloadedCount: 0,
+      failedCount: 0,
+      skippedCount: 1,
+    });
+  });
+
   it('skips a remote item that the ledger already recorded as downloaded', async () => {
     const prisma = makeSyncPrisma();
     (prisma.sourceItemLedger.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue({
@@ -1643,6 +2288,7 @@ describe('IngestionService sync_source', () => {
       'lease-ledger',
       null,
       expect.stringContaining('"skippedCount":1'),
+      expect.any(Object),
     );
   });
 
@@ -1710,6 +2356,7 @@ describe('IngestionService sync_source', () => {
         name: 'RSS Source',
         enabled: true,
         sourceType: 'rss',
+        allowedModes: 'link_only,mirror_file',
         config: JSON.stringify({}),
         baseUrl: 'https://example.com/feed.xml',
       }),
@@ -1783,6 +2430,7 @@ describe('IngestionService sync_source', () => {
         name: 'RSS Source',
         enabled: true,
         sourceType: 'rss',
+        allowedModes: 'link_only,mirror_file',
         config: JSON.stringify({}),
         baseUrl: 'https://example.com/feed.xml',
       }),
@@ -1945,6 +2593,7 @@ describe('IngestionService sync_source', () => {
         name: 'Test',
         enabled: true,
         sourceType: 'civitai',
+        allowedModes: 'link_only,mirror_file',
         maxConcurrency: 2,
         config: JSON.stringify({
           sort: 'Newest',
@@ -2018,8 +2667,8 @@ describe('IngestionService sync_source', () => {
     expect(concurrencyArgs).toEqual([2, 2]);
 
     // cursor 写回最终值（最后一页 nextCursor = null → 已到结尾）
-    expect(sourceRepo.update).toHaveBeenCalledWith('source-1', {
-      config: JSON.stringify({
+    expect(jobRepo.complete.mock.calls[0][4]).toMatchObject({
+      nextConfig: JSON.stringify({
         sort: 'Newest',
         period: 'Day',
         nsfw: false,
@@ -2033,12 +2682,14 @@ describe('IngestionService sync_source', () => {
       'lease-multipage',
       null,
       expect.stringContaining('"pagesProcessed":2'),
+      expect.any(Object),
     );
     expect(jobRepo.complete).toHaveBeenCalledWith(
       'sync-job-multipage',
       'lease-multipage',
       null,
       expect.stringContaining('"itemsProcessed":2'),
+      expect.any(Object),
     );
   });
 
@@ -2058,6 +2709,7 @@ describe('IngestionService sync_source', () => {
           name: 'Test',
           enabled: true,
           sourceType: 'civitai',
+          allowedModes: 'link_only,mirror_file',
           maxConcurrency: 1,
           config: JSON.stringify({ sort: 'Newest', period: 'Day', nsfw: false }),
         }),
@@ -2076,7 +2728,7 @@ describe('IngestionService sync_source', () => {
     expect(concurrencySpy).toHaveBeenCalledWith(expect.any(Array), 1, expect.any(Function));
   });
 
-  it('does not overwrite source config when it changed during the sync', async () => {
+  it('passes the original source configuration to the completion transaction', async () => {
     const prisma = makeSyncPrisma();
     (prisma.resourceLocator.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue(null);
 
@@ -2092,31 +2744,14 @@ describe('IngestionService sync_source', () => {
     };
 
     const initialConfig = { sort: 'Newest', period: 'Day', nsfw: false };
-    const changedConfig = {
-      sort: 'Most Reactions',
-      period: 'Day',
-      nsfw: false,
-      limit: 200,
-      maxPages: 5,
-    };
-    // 第一次 findById（同步启动）返回旧配置；第二次（写回前）返回用户编辑后的配置
     const sourceRepo = makeSourceRepo({
-      findById: vi
-        .fn()
-        .mockResolvedValueOnce({
-          id: 'source-1',
-          name: 'Test',
-          enabled: true,
-          sourceType: 'civitai',
-          config: JSON.stringify(initialConfig),
-        })
-        .mockResolvedValueOnce({
-          id: 'source-1',
-          name: 'Test',
-          enabled: true,
-          sourceType: 'civitai',
-          config: JSON.stringify(changedConfig),
-        }),
+      findById: vi.fn().mockResolvedValueOnce({
+        id: 'source-1',
+        name: 'Test',
+        enabled: true,
+        sourceType: 'civitai',
+        config: JSON.stringify(initialConfig),
+      }),
     });
 
     const civitaiConnector = {
@@ -2130,59 +2765,63 @@ describe('IngestionService sync_source', () => {
     await service.runNextJob();
     await settleAsync();
 
-    // 保留用户编辑后的配置（含新筛选/limit/maxPages），不合并旧 cursor
-    expect(sourceRepo.update).toHaveBeenCalledWith('source-1', {
-      config: JSON.stringify(changedConfig),
+    expect(jobRepo.complete.mock.calls[0][4]).toMatchObject({
+      config: JSON.stringify(initialConfig),
+      nextConfig: JSON.stringify({ ...initialConfig, cursor: null }),
     });
-    expect(jobRepo.complete).toHaveBeenCalled();
+    expect(sourceRepo.update).not.toHaveBeenCalled();
   });
 
-  it('dispatches rss sources to the feed connector with baseUrl as feedUrl', async () => {
-    const prisma = makeSyncPrisma();
-    (prisma.resourceLocator.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({
-      resourceId: 'existing',
-      id: 'loc-existing',
-    });
+  it.each(['offset:50', null])(
+    'starts an RSS sync from the latest feed entries when config cursor is %s',
+    async (cursor) => {
+      const prisma = makeSyncPrisma();
+      (prisma.resourceLocator.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({
+        resourceId: 'existing',
+        id: 'loc-existing',
+      });
 
-    const jobRepo = {
-      claimNext: vi.fn().mockResolvedValue({
-        id: 'sync-rss-1',
-        leaseToken: 'lease-rss-1',
-        jobType: IngestionJobType.sync_source,
-        request: JSON.stringify({ sourceId: 'source-rss', cursor: 'offset:50' }),
-      }),
-      complete: vi.fn().mockResolvedValue(true),
-      fail: vi.fn(),
-    };
+      const jobRepo = {
+        claimNext: vi.fn().mockResolvedValue({
+          id: 'sync-rss-1',
+          leaseToken: 'lease-rss-1',
+          jobType: IngestionJobType.sync_source,
+          // 手动/定时同步的任务请求恒为 null；config 里的旧游标不再作为起始位置。
+          request: JSON.stringify({ sourceId: 'source-rss', cursor: null }),
+        }),
+        complete: vi.fn().mockResolvedValue(true),
+        fail: vi.fn(),
+      };
 
-    const sourceRepo = makeSourceRepo({
-      findById: vi.fn().mockResolvedValue({
-        id: 'source-rss',
-        name: 'RSS Source',
-        enabled: true,
-        sourceType: 'rss',
-        baseUrl: 'https://example.com/feed.xml',
-        config: JSON.stringify({ cursor: 'offset:50' }),
-      }),
-    });
+      const sourceRepo = makeSourceRepo({
+        findById: vi.fn().mockResolvedValue({
+          id: 'source-rss',
+          name: 'RSS Source',
+          enabled: true,
+          sourceType: 'rss',
+          baseUrl: 'https://example.com/feed.xml',
+          config: JSON.stringify({ cursor }),
+        }),
+      });
 
-    const feedConnector = {
-      type: 'rss' as const,
-      inspect: vi.fn(),
-      sync: vi.fn().mockResolvedValue({ items: [], nextCursor: null, totalItems: 0 }),
-    };
+      const feedConnector = {
+        type: 'rss' as const,
+        inspect: vi.fn(),
+        sync: vi.fn().mockResolvedValue({ items: [], nextCursor: null, totalItems: 0 }),
+      };
 
-    const service = createService({ prisma, jobRepo, sourceRepo, feedConnector });
-    await service.runNextJob();
-    await settleAsync();
+      const service = createService({ prisma, jobRepo, sourceRepo, feedConnector });
+      await service.runNextJob();
+      await settleAsync();
 
-    expect(feedConnector.sync).toHaveBeenCalledWith({
-      cursor: 'offset:50',
-      limit: undefined,
-      filters: { feedUrl: 'https://example.com/feed.xml' },
-    });
-    expect(jobRepo.complete).toHaveBeenCalled();
-  });
+      expect(feedConnector.sync).toHaveBeenCalledWith({
+        cursor: null,
+        limit: undefined,
+        filters: { feedUrl: 'https://example.com/feed.xml' },
+      });
+      expect(jobRepo.complete).toHaveBeenCalled();
+    },
+  );
 
   it('keeps an explicit feedUrl from config.filters over the source baseUrl', async () => {
     const prisma = makeSyncPrisma();
@@ -2300,6 +2939,7 @@ describe('IngestionService scheduleAutoSyncs', () => {
       { id: 's-no-interval', autoSyncIntervalHours: null, lastSyncedAt: null },
     ]);
     const jobRepo = {
+      findActiveSyncBySource: vi.fn().mockResolvedValue(null),
       findActiveByIdempotencyKey: vi.fn().mockResolvedValue(null),
       create: vi.fn().mockResolvedValue({ id: 'job-1' }),
     };
@@ -2322,6 +2962,7 @@ describe('IngestionService scheduleAutoSyncs', () => {
       { id: 's-3', autoSyncIntervalHours: 1, lastSyncedAt: null },
     ]);
     const jobRepo = {
+      findActiveSyncBySource: vi.fn().mockResolvedValue(null),
       findActiveByIdempotencyKey: vi.fn().mockResolvedValue(null),
       create: vi.fn().mockResolvedValue({ id: 'job' }),
     };
@@ -2362,6 +3003,7 @@ describe('IngestionService scheduleAutoSyncs', () => {
       ),
     );
     const jobRepo = {
+      findActiveSyncBySource: vi.fn().mockResolvedValue(null),
       findActiveByIdempotencyKey: vi.fn().mockResolvedValue(null),
       create: vi.fn().mockResolvedValue({ id: 'job' }),
     };
@@ -2371,6 +3013,92 @@ describe('IngestionService scheduleAutoSyncs', () => {
     expect(created).toBe(1);
     expect(jobRepo.create).toHaveBeenCalledTimes(1);
     expect((jobRepo.create.mock.calls[0][0] as { sourceId: string }).sourceId).toBe('s-good');
+  });
+});
+
+describe('IngestionService scheduleLocatorHealthChecks', () => {
+  /**
+   * 模拟真实仓储 findLocatorsNeedingCheck 的语义：
+   * - 按 lastCheckedAt 升序、createdAt 升序排序（从未检查的排最前）
+   * - 先取 limit*2 条，再剔除已有活跃 check 任务的 locator（真实实现即如此）
+   *
+   * completeChecks() 模拟摄入队列把已排队的检查跑完：写入 lastCheckedAt 并释放任务。
+   * 续排只在队列空闲时触发，所以生产链路中每轮调度时活跃任务都是空的。
+   */
+  function makeLocatorJobRepo(count: number) {
+    const base = Date.now() - count * 1000;
+    const locators = Array.from({ length: count }, (_, i) => ({
+      id: `locator-${i}`,
+      url: `https://example.com/item/${i}`,
+      sourceId: null,
+      resourceId: `resource-${i}`,
+      lastCheckedAt: null as Date | null,
+      httpStatus: null,
+      lastError: null,
+      createdAt: new Date(base + i * 1000),
+    }));
+    const activeKeys = new Set<string>();
+    const keyOf = (id: string) => `check_locator:${id}`;
+    const jobRepo = {
+      findLocatorsNeedingCheck: vi.fn(async (staleBefore: Date, limit: number) => {
+        const stale = locators
+          .filter((l) => l.lastCheckedAt === null || l.lastCheckedAt < staleBefore)
+          .sort(
+            (a, b) =>
+              (a.lastCheckedAt?.getTime() ?? 0) - (b.lastCheckedAt?.getTime() ?? 0) ||
+              a.createdAt.getTime() - b.createdAt.getTime(),
+          );
+        return stale
+          .slice(0, limit * 2)
+          .filter((l) => !activeKeys.has(keyOf(l.id)))
+          .slice(0, limit);
+      }),
+      findActiveByIdempotencyKey: vi.fn(async (key: string) =>
+        activeKeys.has(key) ? { id: key } : null,
+      ),
+      create: vi.fn(async (data: { idempotencyKey: string }) => {
+        activeKeys.add(data.idempotencyKey);
+        return { id: `job-${activeKeys.size}`, ...data };
+      }),
+    };
+    /** 队列跑完当前这批检查 */
+    async function completeChecks() {
+      for (const key of activeKeys) {
+        const locator = locators.find((l) => keyOf(l.id) === key);
+        if (locator) locator.lastCheckedAt = new Date();
+      }
+      activeKeys.clear();
+    }
+    return { jobRepo, completeChecks };
+  }
+
+  it('每批只排 batchSize 个任务，不把整个 backlog 一次性灌进 FIFO 队列', async () => {
+    const { jobRepo } = makeLocatorJobRepo(100);
+    const service = createService({ jobRepo });
+
+    const created = await service.scheduleLocatorHealthChecks(10);
+
+    expect(created).toBe(10);
+    expect(jobRepo.create).toHaveBeenCalledTimes(10);
+  });
+
+  it('队列每跑完一批就续排下一批，10 轮排空 100 个且不重复', async () => {
+    const { jobRepo, completeChecks } = makeLocatorJobRepo(100);
+    const service = createService({ jobRepo });
+
+    const perRound: number[] = [];
+    for (let round = 0; round < 11; round++) {
+      perRound.push(await service.scheduleLocatorHealthChecks(10));
+      await completeChecks();
+    }
+
+    expect(perRound).toEqual([10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 0]);
+    expect(jobRepo.create).toHaveBeenCalledTimes(100);
+    // 每个 locator 只被排一次：idempotencyKey 不重复
+    const keys = jobRepo.create.mock.calls.map(
+      (call) => (call[0] as { idempotencyKey: string }).idempotencyKey,
+    );
+    expect(new Set(keys).size).toBe(100);
   });
 });
 
@@ -2714,6 +3442,7 @@ describe('IngestionService download retries', () => {
   it('retries a transient failure inline and commits the successful attempt', async () => {
     const tx = {
       resource: {
+        findUnique: vi.fn().mockResolvedValue({ deletedAt: null }),
         findFirst: vi.fn().mockResolvedValue(null),
         update: vi.fn().mockResolvedValue({}),
       },
@@ -2779,6 +3508,7 @@ describe('IngestionService download retries', () => {
         findUnique: vi.fn().mockResolvedValue({ downloadAttempts: 0 }),
         update: vi.fn().mockResolvedValueOnce({ downloadAttempts: 1 }).mockResolvedValue({}),
       },
+      $transaction: vi.fn(async (work) => work(prisma)),
     };
     const download = vi.fn().mockRejectedValue(new Error('socket hang up'));
     const service = createService({ prisma, directDownload: { download } });
@@ -2806,7 +3536,7 @@ describe('IngestionService download retries', () => {
     }
 
     expect(download).toHaveBeenCalledTimes(3);
-    // 计数由数据库原子自增；退避时间基于自增后的次数单独写回
+    expect(prisma.$transaction).toHaveBeenCalledOnce();
     expect(prisma.resourceLocator.update).toHaveBeenNthCalledWith(1, {
       where: { id: 'locator-1' },
       data: expect.objectContaining({
@@ -2827,6 +3557,7 @@ describe('IngestionService download retries', () => {
         findUnique: vi.fn().mockResolvedValue({ downloadAttempts: 0 }),
         update: vi.fn().mockResolvedValueOnce({ downloadAttempts: 1 }).mockResolvedValue({}),
       },
+      $transaction: vi.fn(async (work) => work(prisma)),
     };
     const download = vi.fn().mockRejectedValue(new Error('HTTP 403'));
     const service = createService({ prisma, directDownload: { download } });
@@ -2858,6 +3589,7 @@ describe('IngestionService download retries', () => {
         findUnique: vi.fn().mockResolvedValue({ downloadAttempts: 4 }),
         update: vi.fn().mockResolvedValueOnce({ downloadAttempts: 5 }).mockResolvedValue({}),
       },
+      $transaction: vi.fn(async (work) => work(prisma)),
     };
     const service = createService({ prisma });
 
@@ -2879,6 +3611,48 @@ describe('IngestionService download retries', () => {
     });
   });
 
+  it('does not record a late remote error when a download loses its lease', async () => {
+    const tx = {
+      ingestionJob: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      resourceLocator: { update: vi.fn() },
+    };
+    const prisma = { $transaction: vi.fn(async (work) => work(tx)) };
+    const service = createService({
+      prisma,
+      directDownload: { download: vi.fn().mockRejectedValue(new Error('HTTP 404')) },
+      jobRepo: { isProcessing: vi.fn().mockResolvedValue(true) },
+    });
+    const download = service as unknown as {
+      downloadRemoteFile: (
+        resourceId: string,
+        locatorId: string,
+        remote: object,
+        job: object,
+      ) => Promise<string>;
+    };
+
+    await expect(
+      download.downloadRemoteFile(
+        'resource-1',
+        'locator-1',
+        {
+          externalId: 'remote-1',
+          url: 'https://example.com/a.jpg',
+          resourceType: 'image',
+        },
+        { id: 'job-1', leaseToken: 'old-lease' },
+      ),
+    ).rejects.toMatchObject({
+      constructor: expect.objectContaining({ name: 'SyncJobCanceledError' }),
+    });
+    expect(tx.ingestionJob.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'job-1', leaseToken: 'old-lease', status: 'processing' },
+      }),
+    );
+    expect(tx.resourceLocator.update).not.toHaveBeenCalled();
+  });
+
   it('queues due failed downloads for background retry', async () => {
     const prisma = {
       resource: {
@@ -2890,7 +3664,7 @@ describe('IngestionService download retries', () => {
     };
     const jobRepo = {
       findActiveByIdempotencyKey: vi.fn().mockResolvedValue(null),
-      create: vi.fn().mockResolvedValue({ id: 'retry-job' }),
+      createAutomaticDownloadRetry: vi.fn().mockResolvedValue({ id: 'retry-job' }),
     };
     const service = createService({ prisma, jobRepo });
 
@@ -2902,7 +3676,34 @@ describe('IngestionService download retries', () => {
     expect(prisma.resource.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ take: 2, orderBy: { createdAt: 'asc' } }),
     );
-    expect(jobRepo.create).toHaveBeenCalledTimes(2);
+    expect(jobRepo.createAutomaticDownloadRetry).toHaveBeenCalledTimes(2);
+    expect(jobRepo.createAutomaticDownloadRetry).toHaveBeenCalledWith(
+      expect.objectContaining({
+        request: JSON.stringify({ resourceId: 'resource-1', manuallyReviewed: false }),
+      }),
+      expect.objectContaining({
+        locators: { some: expect.objectContaining({ automaticDownloadRetryPaused: false }) },
+      }),
+    );
+  });
+
+  it('does not spend a retry slot on an active download or count a concurrent enqueue', async () => {
+    const active = { jobType: 'download_file', status: { in: ['pending', 'processing'] } };
+    const findMany = vi.fn().mockResolvedValue([{ id: 'resource-2', sourceId: 'source-1' }]);
+    const jobRepo = {
+      findActiveByIdempotencyKey: vi.fn().mockResolvedValue({ id: 'already-queued' }),
+      createAutomaticDownloadRetry: vi.fn(),
+    };
+    const service = createService({ prisma: { resource: { findMany } }, jobRepo });
+
+    await expect(service.scheduleFailedDownloadRetries(1)).resolves.toBe(0);
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        take: 1,
+        where: expect.objectContaining({ ingestionJobs: { none: active } }),
+      }),
+    );
+    expect(jobRepo.createAutomaticDownloadRetry).not.toHaveBeenCalled();
   });
 
   it('only queues failed downloads from sources whose policy allows mirror_file', async () => {
@@ -3077,16 +3878,15 @@ describe('IngestionService download retries', () => {
             none: {
               jobType: 'download_file',
               status: { in: ['pending', 'processing'] },
+              request: { endsWith: ',"manuallyReviewed":true}' },
             },
           },
         }),
       }),
     );
-    // 手动重试会清零自动补漏预算，失败后还能重新走完整退避
-    expect(prisma.resourceLocator.updateMany).toHaveBeenCalledWith({
-      where: { resourceId: 'resource-2', locatorType: 'download' },
-      data: { downloadAttempts: 0, nextDownloadAttemptAt: null },
-    });
+    expect(jobRepo.create).toHaveBeenCalledWith(
+      expect.objectContaining({ resourceId: 'resource-2', resetDownloadAttempts: true }),
+    );
   });
 
   it('scopes the bulk retry to the requested source', async () => {
@@ -3132,7 +3932,7 @@ describe('IngestionService download storage cleanup', () => {
     storageKey,
   });
 
-  function invokeDownload(service: IngestionService, jobControl?: object) {
+  function invokeDownload(service: IngestionService, jobControl?: object, ledger?: object) {
     return (
       service as unknown as {
         downloadRemoteFile: (
@@ -3140,14 +3940,18 @@ describe('IngestionService download storage cleanup', () => {
           locatorId: string,
           remote: object,
           jobControl?: object,
-        ) => Promise<'downloaded' | 'failed'>;
+          downloadDirectory?: string,
+          ledger?: object,
+        ) => Promise<'downloaded' | 'failed' | 'skipped'>;
       }
-    ).downloadRemoteFile('resource-1', 'locator-1', remote, jobControl);
+    ).downloadRemoteFile('resource-1', 'locator-1', remote, jobControl, undefined, ledger);
   }
 
   function makeCommitTx(overrides: Record<string, unknown> = {}) {
     return {
+      source: { findUnique: vi.fn().mockResolvedValue({ syncHistoryRevision: 0 }) },
       resource: {
+        findUnique: vi.fn().mockResolvedValue({ deletedAt: null }),
         findFirst: vi.fn().mockResolvedValue(null),
         update: vi.fn().mockResolvedValue({}),
       },
@@ -3158,6 +3962,91 @@ describe('IngestionService download storage cleanup', () => {
       ...overrides,
     };
   }
+
+  it.each([0, 1])(
+    'keeps the original but records history only for a matching revision (%s)',
+    async (revision) => {
+      const tx = makeCommitTx();
+      tx.source.findUnique.mockResolvedValue({ syncHistoryRevision: revision });
+      const service = createService({
+        prisma: { $transaction: vi.fn(async (commit) => commit(tx)) },
+        directDownload: {
+          download: vi.fn().mockResolvedValue(downloaded('originals/history.jpg')),
+        },
+      });
+
+      await expect(
+        invokeDownload(service, undefined, {
+          sourceId: 'source-1',
+          connectorType: 'rss',
+          syncHistoryRevision: 0,
+        }),
+      ).resolves.toBe('downloaded');
+      expect(tx.resourceFile.create).toHaveBeenCalledOnce();
+      expect(tx.sourceItemLedger.upsert).toHaveBeenCalledTimes(revision === 0 ? 1 : 0);
+    },
+  );
+
+  it.each([null, { deletedAt: new Date() }])(
+    'discards the attempt when its resource is missing or trashed at commit (%j)',
+    async (resource) => {
+      const tx = makeCommitTx();
+      tx.resource.findUnique.mockResolvedValue(resource);
+      const storageKey = 'originals/trashed.jpg';
+      const storage = { delete: vi.fn().mockResolvedValue(undefined) };
+      const prisma = {
+        $transaction: vi.fn(async (work) => work(tx)),
+        resourceLocator: { update: vi.fn() },
+      };
+      const service = createService({
+        prisma,
+        directDownload: { download: vi.fn().mockResolvedValue(downloaded(storageKey)) },
+        storage,
+        fileRepo: { findStoragePathReferences: vi.fn().mockResolvedValue(new Map()) },
+      });
+
+      await expect(
+        invokeDownload(service, {
+          id: 'job-1',
+          leaseToken: 'lease-1',
+          completeOnCommit: true,
+        }),
+      ).rejects.toThrow('Cannot download a deleted resource');
+      expect(storage.delete).toHaveBeenCalledWith(storageKey);
+      expect(tx.resourceFile.create).not.toHaveBeenCalled();
+      expect(tx.resource.update).not.toHaveBeenCalled();
+      expect(tx.sourceItemLedger.upsert).not.toHaveBeenCalled();
+      expect(tx.ingestionJob.updateMany).not.toHaveBeenCalled();
+      expect(prisma.resourceLocator.update).not.toHaveBeenCalled();
+    },
+  );
+
+  it('discards a downloaded file when the source revokes permission before commit', async () => {
+    const error = new BadRequestException('Source does not allow mirror_file mode');
+    const storage = { delete: vi.fn().mockResolvedValue(undefined) };
+    const key = 'originals/revoked.jpg';
+    const tx = makeCommitTx();
+    const prisma = {
+      $transaction: vi.fn().mockImplementation(async (commit) => commit(tx)),
+      resourceLocator: { update: vi.fn() },
+    };
+    const service = createService({
+      prisma,
+      directDownload: { download: vi.fn().mockResolvedValue(downloaded(key)) },
+      storage,
+      fileRepo: { findStoragePathReferences: vi.fn().mockResolvedValue(new Map()) },
+    });
+    const checkPolicy = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(error);
+
+    await expect(
+      invokeDownload(service, { id: 'job', leaseToken: 'lease', checkPolicy }),
+    ).rejects.toBe(error);
+    expect(storage.delete).toHaveBeenCalledWith(key);
+    expect(checkPolicy).toHaveBeenNthCalledWith(2, tx);
+    expect(tx.resource.update).not.toHaveBeenCalled();
+    expect(tx.resourceFile.create).not.toHaveBeenCalled();
+    expect(prisma.resourceLocator.update).not.toHaveBeenCalled();
+  });
 
   it('removes the stored object when the commit transaction fails', async () => {
     const tx = makeCommitTx();
@@ -3204,30 +4093,38 @@ describe('IngestionService download storage cleanup', () => {
     expect(storage.delete).not.toHaveBeenCalled();
   });
 
-  it('removes the stored object when the job was canceled before commit', async () => {
-    // 下载完成、事务提交时发现租约已失效 → 事务回滚并抛取消错误
-    const tx = makeCommitTx({
-      ingestionJob: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
-    });
-    const prisma = {
-      $transaction: vi.fn(async (callback: (t: object) => Promise<unknown>) => callback(tx)),
-    };
-    const storage = { delete: vi.fn().mockResolvedValue(undefined) };
-    const fileRepo = { findStoragePathReferences: vi.fn().mockResolvedValue(new Map()) };
-    const service = createService({
-      prisma,
-      directDownload: { download: vi.fn().mockResolvedValue(downloaded('originals/ab/cd/a.jpg')) },
-      storage,
-      fileRepo,
-      jobRepo: { isProcessing: vi.fn().mockResolvedValue(true) },
-    });
+  it.each([true, false])(
+    'removes the stored object when the lease is lost at commit (complete: %s)',
+    async (completeOnCommit) => {
+      // 下载完成、事务提交时发现租约已失效 → 事务回滚并抛取消错误
+      const tx = makeCommitTx({
+        ingestionJob: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      });
+      const prisma = {
+        $transaction: vi.fn(async (callback: (t: object) => Promise<unknown>) => callback(tx)),
+      };
+      const storage = { delete: vi.fn().mockResolvedValue(undefined) };
+      const fileRepo = { findStoragePathReferences: vi.fn().mockResolvedValue(new Map()) };
+      const service = createService({
+        prisma,
+        directDownload: {
+          download: vi.fn().mockResolvedValue(downloaded('originals/ab/cd/a.jpg')),
+        },
+        storage,
+        fileRepo,
+        jobRepo: { isProcessing: vi.fn().mockResolvedValue(true) },
+      });
 
-    await expect(
-      invokeDownload(service, { id: 'job-1', leaseToken: 'lease-1', completeOnCommit: true }),
-    ).rejects.toThrow();
+      await expect(
+        invokeDownload(service, { id: 'job-1', leaseToken: 'lease-1', completeOnCommit }),
+      ).rejects.toMatchObject({
+        constructor: expect.objectContaining({ name: 'SyncJobCanceledError' }),
+      });
 
-    expect(storage.delete).toHaveBeenCalledWith('originals/ab/cd/a.jpg');
-  });
+      expect(storage.delete).toHaveBeenCalledWith('originals/ab/cd/a.jpg');
+      if (!completeOnCommit) expect(tx.resourceFile.create).not.toHaveBeenCalled();
+    },
+  );
 
   it('removes the stored object when the job was canceled while the file was being stored', async () => {
     const storage = { delete: vi.fn().mockResolvedValue(undefined) };
@@ -3238,7 +4135,7 @@ describe('IngestionService download storage cleanup', () => {
       directDownload: { download: vi.fn().mockResolvedValue(downloaded('originals/ab/cd/a.jpg')) },
       storage,
       fileRepo,
-      jobRepo: { isProcessing: vi.fn().mockResolvedValue(false) },
+      jobRepo: { isProcessing: vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false) },
     });
 
     await expect(invokeDownload(service, { id: 'job-1', leaseToken: 'lease-1' })).rejects.toThrow();
@@ -3285,9 +4182,10 @@ describe('IngestionService download storage cleanup', () => {
   });
 
   it('removes the stored object when a concurrent sync already owns the file record', async () => {
-    // 并发同步先建了 resourceFile（P2002 被忽略），本次写入的 key 可能没有被引用
+    // 并发同步先建了 resourceFile，本次写入的 key 可能没有被引用。
     const tx = makeCommitTx({
       resourceFile: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'winning-original' }),
         create: vi.fn().mockRejectedValue(
           new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
             code: 'P2002',
@@ -3310,9 +4208,26 @@ describe('IngestionService download storage cleanup', () => {
       scheduler: { enqueue: vi.fn().mockResolvedValue(undefined) },
     });
 
-    await expect(invokeDownload(service)).resolves.toBe('downloaded');
+    await expect(
+      invokeDownload(
+        service,
+        { id: 'manual-job', leaseToken: 'lease', completeOnCommit: true },
+        {
+          sourceId: 'source-1',
+          connectorType: 'rss',
+        },
+      ),
+    ).resolves.toBe('skipped');
     expect(fileRepo.findStoragePathReferences).toHaveBeenCalledWith(['originals/ab/cd/a.jpg']);
     expect(storage.delete).toHaveBeenCalledWith('originals/ab/cd/a.jpg');
+    expect(tx.resource.update).not.toHaveBeenCalled();
+    expect(tx.sourceItemLedger.upsert).not.toHaveBeenCalled();
+    expect(tx.resourceLocator.update).not.toHaveBeenCalled();
+    expect(tx.ingestionJob.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ result: JSON.stringify({ status: 'already_downloaded' }) }),
+      }),
+    );
   });
 });
 
@@ -3402,8 +4317,85 @@ describe('IngestionService batch mirror', () => {
     // 只有可下载的资源真正入队
     expect(jobRepo.create).toHaveBeenCalledTimes(1);
     expect(jobRepo.create).toHaveBeenCalledWith(
-      expect.objectContaining({ resourceId: 'res-ok', jobType: 'download_file' }),
+      expect.objectContaining({
+        resourceId: 'res-ok',
+        jobType: 'download_file',
+        request: JSON.stringify({ resourceId: 'res-ok', manuallyReviewed: true }),
+      }),
     );
+  });
+
+  it('records explicit approval on an existing pending automatic download', async () => {
+    const { service, jobRepo } = createBatchService({ 'res-ok': eligibleResource });
+    jobRepo.findActiveByIdempotencyKey.mockResolvedValue({
+      id: 'pending-job',
+      status: 'pending',
+      request: JSON.stringify({ resourceId: 'res-ok' }),
+    });
+    const approvePendingDownload = vi.fn().mockResolvedValue(true);
+    Object.assign(jobRepo, { approvePendingDownload });
+
+    const request = JSON.stringify({ resourceId: 'res-ok', manuallyReviewed: true });
+    await expect(service.mirrorRemoteResource('res-ok')).resolves.toMatchObject({
+      id: 'pending-job',
+      request,
+    });
+    expect(approvePendingDownload).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'pending-job' }),
+      request,
+    );
+    expect(jobRepo.create).not.toHaveBeenCalled();
+  });
+
+  it('reports a conflict when a worker claims the automatic task and the source requires review', async () => {
+    const { service, jobRepo, prisma, sourceRepo } = createBatchService({
+      'res-ok': eligibleResource,
+    });
+    // 需要审核的来源：任务执行时没有审核标记会被策略拒绝，必须让用户重试。
+    sourceRepo.findById.mockResolvedValue({
+      id: 'source-1',
+      enabled: true,
+      allowedModes: 'mirror_file,metadata_only',
+      requiresReview: true,
+    });
+    const pending = {
+      id: 'pending-job',
+      sourceId: 'source-1',
+      status: 'pending',
+      request: JSON.stringify({ resourceId: 'res-ok', manuallyReviewed: false }),
+    };
+    jobRepo.findActiveByIdempotencyKey.mockResolvedValue(pending);
+    Object.assign(jobRepo, {
+      approvePendingDownload: vi.fn().mockResolvedValue(false),
+      findById: vi.fn().mockResolvedValue({ ...pending, status: 'processing' }),
+    });
+
+    await expect(service.mirrorRemoteResource('res-ok')).rejects.toMatchObject({ status: 409 });
+    expect(prisma.resourceLocator.updateMany).not.toHaveBeenCalled();
+    expect(jobRepo.create).not.toHaveBeenCalled();
+  });
+
+  it('treats an already running automatic download as queued when the source needs no review', async () => {
+    const { service, jobRepo, prisma } = createBatchService({ 'res-ok': eligibleResource });
+    const processing = {
+      id: 'pending-job',
+      sourceId: 'source-1',
+      status: 'processing',
+      request: JSON.stringify({ resourceId: 'res-ok', manuallyReviewed: false }),
+    };
+    jobRepo.findActiveByIdempotencyKey.mockResolvedValue(processing);
+    Object.assign(jobRepo, {
+      approvePendingDownload: vi.fn().mockResolvedValue(false),
+      findById: vi.fn().mockResolvedValue(processing),
+    });
+
+    // 审核标记写不进去，但这条任务本来就在替用户下载，不需要审核标记也能跑完。
+    await expect(service.mirrorRemoteResource('res-ok')).resolves.toMatchObject({
+      id: 'pending-job',
+      status: 'processing',
+    });
+    expect(prisma.resourceLocator.updateMany).not.toHaveBeenCalled();
+    expect(jobRepo.create).not.toHaveBeenCalled();
   });
 
   it('deduplicates resource ids so a repeated selection enqueues only once', async () => {
@@ -3447,6 +4439,35 @@ describe('IngestionService manual download rate limit', () => {
     files: [],
     locators: [{ id: 'loc-1', locatorType: 'download', url: 'https://example.com/a.jpg' }],
   };
+
+  it.each([undefined, false])(
+    'rejects an unapproved queued download (%s) after review becomes required',
+    async (manuallyReviewed) => {
+      const prisma = { resource: { findUnique: vi.fn().mockResolvedValue(resource) } };
+      const sourceRepo = {
+        findById: vi.fn().mockResolvedValue({ ...source, requiresReview: true }),
+      };
+      const directDownload = { download: vi.fn() };
+      const service = createService({ prisma, sourceRepo, directDownload });
+      const download = service as unknown as {
+        runDownloadResourceJob: (
+          job: { id: string; request: string },
+          leaseToken: string,
+        ) => Promise<void>;
+      };
+
+      await expect(
+        download.runDownloadResourceJob(
+          {
+            id: 'job-1',
+            request: JSON.stringify({ resourceId: resource.id, manuallyReviewed }),
+          },
+          'lease-1',
+        ),
+      ).rejects.toThrow('Source requires manual review before download');
+      expect(directDownload.download).not.toHaveBeenCalled();
+    },
+  );
 
   it('paces downloads per source and applies a new rate config without resetting the wait', () => {
     vi.useFakeTimers();
@@ -3631,6 +4652,179 @@ describe('IngestionService sync job deferral', () => {
 });
 
 describe('IngestionService download heartbeat', () => {
+  it('bounds job status queries when a download emits many checkpoints', async () => {
+    const prisma = {
+      resourceLocator: {
+        findUnique: vi.fn().mockResolvedValue({ downloadAttempts: 0 }),
+        update: vi.fn().mockResolvedValue({ downloadAttempts: 1 }),
+      },
+    };
+    const download = vi.fn(async ({ onCheckpoint }: { onCheckpoint: () => Promise<void> }) => {
+      for (let index = 0; index < 2_000; index += 1) await onCheckpoint();
+      throw new Error('HTTP 403');
+    });
+    const service = createService({ prisma, directDownload: { download } });
+    const internals = service as unknown as {
+      assertSyncJobActive: (id: string, leaseToken: string) => Promise<void>;
+      downloadRemoteFile: (
+        resourceId: string,
+        locatorId: string,
+        remote: object,
+        jobControl: { id: string; leaseToken: string },
+      ) => Promise<string>;
+    };
+    const assertActive = vi.spyOn(internals, 'assertSyncJobActive').mockResolvedValue(undefined);
+
+    await expect(
+      internals.downloadRemoteFile(
+        'resource-1',
+        'locator-1',
+        {
+          externalId: 'remote-1',
+          url: 'https://example.com/file.jpg',
+          resourceType: 'image',
+          mimeType: 'image/jpeg',
+        },
+        { id: 'job-1', leaseToken: 'lease-1' },
+      ),
+    ).resolves.toBe('failed');
+
+    expect(assertActive).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses heartbeat updates during long downloads and aborts immediately on local cancellation', async () => {
+    vi.useFakeTimers();
+    try {
+      const job = {
+        id: 'job-1',
+        jobType: IngestionJobType.download_file,
+        status: IngestionJobStatus.processing,
+        resourceId: 'resource-1',
+      };
+      const jobRepo = {
+        isProcessing: vi.fn().mockResolvedValue(true),
+        findById: vi.fn().mockResolvedValue(job),
+        cancel: vi.fn().mockResolvedValue(true),
+      };
+      const prisma = {
+        ingestionJob: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      };
+      let signal: AbortSignal | undefined;
+      let notifyDownloadStarted!: () => void;
+      const downloadStarted = new Promise<void>((resolve) => {
+        notifyDownloadStarted = resolve;
+      });
+      const download = vi.fn(({ signal: downloadSignal }: { signal: AbortSignal }) => {
+        signal = downloadSignal;
+        notifyDownloadStarted();
+        return new Promise<never>((_resolve, reject) => {
+          downloadSignal.addEventListener('abort', () => reject(new Error('Download aborted')), {
+            once: true,
+          });
+        });
+      });
+      const service = createService({
+        prisma,
+        jobRepo,
+        directDownload: { download },
+        config: { get: vi.fn().mockReturnValue(60_000) },
+      });
+      const internals = service as unknown as {
+        downloadRemoteFile: (
+          resourceId: string,
+          locatorId: string,
+          remote: object,
+          jobControl: { id: string; leaseToken: string },
+        ) => Promise<string>;
+      };
+
+      const promise = internals.downloadRemoteFile(
+        'resource-1',
+        'locator-1',
+        {
+          externalId: 'remote-1',
+          url: 'https://example.com/file.jpg',
+          resourceType: 'image',
+          mimeType: 'image/jpeg',
+        },
+        { id: 'job-1', leaseToken: 'lease-1' },
+      );
+      await downloadStarted;
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      expect(jobRepo.isProcessing).toHaveBeenCalledTimes(1);
+      expect(prisma.ingestionJob.updateMany).toHaveBeenCalledTimes(6);
+
+      await service.cancelJob('job-1');
+      expect(signal?.aborted).toBe(true);
+      await expect(promise).rejects.toMatchObject({
+        constructor: expect.objectContaining({ name: 'SyncJobCanceledError' }),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('detects cancellation from another worker through the conditional heartbeat', async () => {
+    vi.useFakeTimers();
+    try {
+      const prisma = {
+        ingestionJob: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      };
+      let signal: AbortSignal | undefined;
+      let notifyDownloadStarted!: () => void;
+      const downloadStarted = new Promise<void>((resolve) => {
+        notifyDownloadStarted = resolve;
+      });
+      const download = vi.fn(({ signal: downloadSignal }: { signal: AbortSignal }) => {
+        signal = downloadSignal;
+        notifyDownloadStarted();
+        return new Promise<never>((_resolve, reject) => {
+          downloadSignal.addEventListener('abort', () => reject(new Error('Download aborted')), {
+            once: true,
+          });
+        });
+      });
+      const service = createService({
+        prisma,
+        jobRepo: { isProcessing: vi.fn().mockResolvedValue(true) },
+        directDownload: { download },
+        config: { get: vi.fn().mockReturnValue(60_000) },
+      });
+      const internals = service as unknown as {
+        downloadRemoteFile: (
+          resourceId: string,
+          locatorId: string,
+          remote: object,
+          jobControl: { id: string; leaseToken: string },
+        ) => Promise<string>;
+      };
+      const promise = internals.downloadRemoteFile(
+        'resource-1',
+        'locator-1',
+        {
+          externalId: 'remote-1',
+          url: 'https://example.com/file.jpg',
+          resourceType: 'image',
+          mimeType: 'image/jpeg',
+        },
+        { id: 'job-1', leaseToken: 'lease-1' },
+      );
+      await downloadStarted;
+      const canceledDownload = expect(promise).rejects.toMatchObject({
+        constructor: expect.objectContaining({ name: 'SyncJobCanceledError' }),
+      });
+
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(signal?.aborted).toBe(true);
+      expect(prisma.ingestionJob.updateMany).toHaveBeenCalledTimes(1);
+      await canceledDownload;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('refreshes startedAt during a download longer than the stale timeout', async () => {
     vi.useFakeTimers();
     try {

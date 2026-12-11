@@ -3,6 +3,7 @@ import { fetch } from 'undici';
 import Parser from 'rss-parser';
 import { SafeUrlService } from '../../../common/security/safe-url.service';
 import { ResourceType } from '../../../common/constants/enums';
+import { sanitizedRetryableFetchError } from './fetch-error-codes';
 import {
   ConnectorInspectOptions,
   LinkMetadata,
@@ -212,10 +213,8 @@ export class FeedConnector implements ResourceConnector {
       } else {
         feed = (await parser.parseString(body)) as unknown as ParsedFeed;
       }
-    } catch (error) {
-      throw new BadRequestException(
-        `Failed to parse feed: ${error instanceof Error ? error.message : String(error)}`,
-      );
+    } catch {
+      throw new BadRequestException('Failed to parse feed');
     }
 
     const publisher = feed.title?.trim() || new URL(feedUrl).hostname;
@@ -240,11 +239,12 @@ export class FeedConnector implements ResourceConnector {
     let url: URL;
     try {
       url = new URL(raw.trim());
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+        throw new Error('unsupported protocol');
+      }
+      if (url.username || url.password) throw new Error('embedded credentials are not allowed');
     } catch {
-      throw new BadRequestException(`Invalid feed URL: ${raw}`);
-    }
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-      throw new BadRequestException('Feed URL must use http or https');
+      throw new BadRequestException('Invalid feed URL');
     }
     return url.toString();
   }
@@ -259,6 +259,7 @@ export class FeedConnector implements ResourceConnector {
         current.hostname,
       );
       try {
+        await this.safeUrl.resolvePublicHost(current.hostname);
         const response = await fetch(current.toString(), {
           dispatcher,
           redirect: 'manual',
@@ -279,28 +280,33 @@ export class FeedConnector implements ResourceConnector {
           }
           if (!location) throw new BadRequestException('Feed redirect has no location');
           const next = new URL(location, current);
-          if (next.protocol !== 'http:' && next.protocol !== 'https:') {
-            throw new BadRequestException(
-              `Unsupported protocol in feed redirect: ${next.protocol}`,
-            );
+          if (
+            (next.protocol !== 'http:' && next.protocol !== 'https:') ||
+            next.username ||
+            next.password
+          ) {
+            throw new BadRequestException('Unsupported protocol in feed redirect');
           }
           current = next;
           continue;
         }
 
         if (response.status === 404) {
-          throw new BadRequestException(`Feed not found: ${current}`);
+          throw new BadRequestException('Feed not found (HTTP 404)');
         }
         if (!response.ok) {
-          const detail = await response.text().catch(() => '');
-          throw new BadRequestException(
-            `Feed server returned HTTP ${response.status}: ${detail.slice(0, 200)}`,
-          );
+          await response.body?.cancel().catch(() => undefined);
+          throw new BadRequestException(`Feed server returned HTTP ${response.status}`);
         }
         return {
           body: await this.readLimitedBody(response.body),
           contentType: (response.headers.get('content-type') ?? '').toLowerCase(),
         };
+      } catch (error) {
+        const retryableError = sanitizedRetryableFetchError(error);
+        if (retryableError) throw retryableError;
+        if (error instanceof BadRequestException) throw error;
+        throw new BadRequestException('Failed to fetch feed');
       } finally {
         await dispatcher.close();
       }
@@ -360,8 +366,9 @@ export class FeedConnector implements ResourceConnector {
       firstImageInHtml(html) ??
       (this.classifyResourceType(url, mimeType) === ResourceType.image ? url : null);
 
+    const feedItemId = externalId || permalink!;
     return {
-      externalId: externalId || permalink!,
+      externalId: feedItemId,
       url,
       canonicalUrl: permalink,
       resourceType: this.classifyResourceType(url, mimeType),
@@ -377,6 +384,7 @@ export class FeedConnector implements ResourceConnector {
       externalCreatedAt: this.parseExternalDate(item.isoDate ?? item.pubDate),
       rawMetadata: {
         feedUrl,
+        feedItemId,
         kind: 'feed_item',
         permalink: permalink ?? null,
         enclosureUrl: enclosureUrl ?? null,

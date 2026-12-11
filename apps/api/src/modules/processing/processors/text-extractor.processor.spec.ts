@@ -164,4 +164,19 @@ describe('TextExtractor', () => {
     expect(update.searchVector.length).toBe(10_000);
     expect(resourceRepo.update).toHaveBeenCalledTimes(1);
   });
+
+  it('stores GB18030 text as UTF-8 and indexes the decoded Chinese text', async () => {
+    const { extractor, storage, resourceRepo } = createExtractor({
+      content: Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0xb2, 0xe2, 0xca, 0xd4]),
+      mimeType: 'text/plain',
+    });
+
+    await extractor.process(RESOURCE_ID, 'job-1');
+
+    const [, stored] = storage.put.mock.calls[0] as [string, Buffer];
+    expect(stored.toString('utf-8')).toBe('中文测试');
+    expect(resourceRepo.update).toHaveBeenCalledWith(RESOURCE_ID, {
+      searchVector: '中文测试',
+    });
+  });
 });

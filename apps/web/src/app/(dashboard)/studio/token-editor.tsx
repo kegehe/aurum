@@ -2,8 +2,9 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { ArrowLeft, Check, Loader2, Save, Sparkles } from 'lucide-react';
+import { ArrowLeft, Check, Loader2, RefreshCw, Save, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
+import { ApiError } from '@/lib/api-client';
 import { PageHeader } from '@/components/shared/page-header';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -13,6 +14,7 @@ import { Textarea } from '@/components/ui/textarea';
 import {
   checkTokenContrast,
   generateTokenPatch,
+  getAsset,
   listTokenDependents,
   rebuildTokenDependents,
   saveTokenVersion,
@@ -45,6 +47,10 @@ export function TokenEditor({
   const [summary, setSummary] = useState(paletteKind ? 'Token 编辑' : '内容编辑');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 保存以这份基准版本为准：期间别人保存过新版本时，服务端会拒绝而不是静默覆盖。
+  const [baseVersionId, setBaseVersionId] = useState(asset.version?.id);
+  const [conflict, setConflict] = useState(false);
+  const [reloading, setReloading] = useState(false);
   const [aiInput, setAiInput] = useState('');
   const [aiBusy, setAiBusy] = useState(false);
   const [aiSummary, setAiSummary] = useState('');
@@ -55,7 +61,12 @@ export function TokenEditor({
   useEffect(() => {
     setText(initial);
     setError(null);
+    setConflict(false);
   }, [initial]);
+
+  useEffect(() => {
+    setBaseVersionId(asset.version?.id);
+  }, [asset.version?.id]);
 
   useEffect(() => {
     if (!paletteKind) return;
@@ -163,9 +174,16 @@ export function TokenEditor({
     if (!content) return;
     setSaving(true);
     setError(null);
+    setConflict(false);
     try {
-      const updated = await saveTokenVersion(asset.id, content, summary.trim() || 'Token 编辑');
+      const updated = await saveTokenVersion(
+        asset.id,
+        content,
+        summary.trim() || 'Token 编辑',
+        baseVersionId,
+      );
       setText(JSON.stringify(updated.content ?? {}, null, 2));
+      setBaseVersionId(updated.version?.id);
       onSaved?.(updated);
       try {
         setContrast(await checkTokenContrast(updated.id, updated.content ?? {}));
@@ -174,10 +192,30 @@ export function TokenEditor({
       }
       toast.success(`Token 已保存 v${updated.version?.versionNumber ?? ''}`);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '保存失败');
-      toast.error(cause instanceof Error ? cause.message : '保存失败');
+      const message = cause instanceof Error ? cause.message : '保存失败';
+      setError(message);
+      // 409：基准版本已不是最新的那个。保留本地修改，让用户决定是否加载最新版。
+      if (cause instanceof ApiError && cause.statusCode === 409) setConflict(true);
+      toast.error(message);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const reloadLatest = async () => {
+    setReloading(true);
+    try {
+      const latest = await getAsset(asset.id);
+      setText(JSON.stringify(latest.content ?? {}, null, 2));
+      setBaseVersionId(latest.version?.id);
+      setError(null);
+      setConflict(false);
+      onSaved?.(latest);
+      toast.success(`已加载最新版本 v${latest.version?.versionNumber ?? ''}`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '加载最新版本失败');
+    } finally {
+      setReloading(false);
     }
   };
 
@@ -197,7 +235,12 @@ export function TokenEditor({
           <Check className="h-4 w-4" />
           格式化
         </Button>
-        <Button className="gap-2" onClick={() => void save()} disabled={!dirty || saving}>
+        <Button
+          className="gap-2"
+          onClick={() => void save()}
+          // 加载最新版本期间不能保存：否则旧基准的保存结果会晚于加载返回，冲突提示又弹出来
+          disabled={!dirty || saving || reloading}
+        >
           {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
           {saving ? '保存中…' : '保存新版本'}
         </Button>
@@ -267,6 +310,30 @@ export function TokenEditor({
                 <p className="rounded-md border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
                   {error}
                 </p>
+              )}
+              {conflict && (
+                <div className="space-y-2 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-xs">
+                  <p className="font-medium text-destructive">
+                    保存被拒绝：这个 Token 已经有更新的版本
+                  </p>
+                  <p className="text-muted-foreground">
+                    别的页面或标签页在你打开编辑器之后保存了新版本。加载最新版本会丢弃当前未保存的修改；要保留改动，先复制上面的 JSON 再加载。
+                  </p>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-7 gap-2"
+                    onClick={() => void reloadLatest()}
+                    disabled={reloading || saving}
+                  >
+                    {reloading ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    )}
+                    加载最新版本
+                  </Button>
+                </div>
               )}
               <div className="flex flex-wrap items-center gap-2">
                 <Input
@@ -460,6 +527,7 @@ export function TokenEditor({
             </CardHeader>
             <CardContent className="space-y-2 text-xs text-muted-foreground">
               <p>保存会创建不可变新版本，不会覆盖旧版本。</p>
+              <p>保存以打开时看到的版本为基准；期间有人保存过新版本时会被拒绝，不会覆盖对方。</p>
               {paletteKind ? (
                 <>
                   <p>依赖这个主题的组件和布局不会自动重建，它们仍指向旧版本。</p>
